@@ -294,9 +294,8 @@ class DevicePage(QWidget):
         self.write_terminal("DEVICE CONNECTION PAGE READY.")
         self.write_terminal("Press CONNECT to check both USB adapters and configure CAN0/CAN1.")
 
-        # Status is refreshed only after a connection attempt or command completion.
-        # This prevents a background refresh from implying that an old state is a new connection.
-        self.refresh_status()
+        # LEDs remain OFF until the operator runs the connection sequence.
+        # They turn red only after USB validation and CAN link verification succeed.
 
     def write_terminal(self, message):
         timestamp = datetime.now().strftime("%H:%M:%S")

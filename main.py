@@ -922,6 +922,16 @@ class RobotControlPage(PlaceholderPage):
         self.csv_execute_button.clicked.connect(self.start_csv_execute)
         csv_buttons.addWidget(self.csv_execute_button, 1)
 
+        self.csv_stop_button = QPushButton("STOP & HOLD")
+        self.csv_stop_button.setMinimumHeight(48)
+        self.csv_stop_button.setEnabled(False)
+        self.csv_stop_button.setStyleSheet(
+            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+            "font-size: 12px; font-weight: bold;"
+        )
+        self.csv_stop_button.clicked.connect(self.stop_csv_player)
+        csv_buttons.addWidget(self.csv_stop_button, 1)
+
         # Return the left arm to its configured home pose. This is a real
         # motion command, so it has a separate process and confirmation.
         self.home_button = QPushButton("BACK HOME — LEFT ARM")
@@ -1085,11 +1095,7 @@ class RobotControlPage(PlaceholderPage):
             "servo_process": self.servo_button,
         }
         if process_attribute == "csv_process":
-            return (
-                self.csv_execute_button
-                if self._active_csv_mode == "CSV EXECUTE"
-                else self.csv_dry_button
-            )
+            return self.csv_stop_button
         if process_attribute == "home_process":
             return self.home_button
         return buttons[process_attribute]
@@ -1194,19 +1200,17 @@ class RobotControlPage(PlaceholderPage):
             self.home_button.setText("STOP BACK HOME" if running else "BACK HOME — LEFT ARM")
         elif process_attribute == "csv_process":
             if running:
-                active_button = self._process_button("csv_process")
-                inactive_button = (
-                    self.csv_dry_button
-                    if active_button is self.csv_execute_button
-                    else self.csv_execute_button
-                )
-                active_button.setText("STOP CSV PLAYER")
-                inactive_button.setEnabled(False)
+                self.csv_dry_button.setEnabled(False)
+                self.csv_execute_button.setEnabled(False)
+                self.csv_stop_button.setText("STOP & HOLD")
+                self.csv_stop_button.setEnabled(True)
             else:
                 self.csv_dry_button.setText("START DRY RUN")
                 self.csv_execute_button.setText("EXECUTE ON ROBOT")
                 self.csv_dry_button.setEnabled(True)
                 self.csv_execute_button.setEnabled(True)
+                self.csv_stop_button.setText("STOP & HOLD")
+                self.csv_stop_button.setEnabled(False)
 
     def _signal_process_group(self, pgid, sig, mode_name):
         if not pgid:
@@ -1248,13 +1252,41 @@ class RobotControlPage(PlaceholderPage):
         status_label.setText("STATUS: SHUTTING DOWN ROS 2 NODES...")
         self.write_terminal(f"[{mode_name}] Shutdown sequence started for process group {pgid}.")
 
-        # SIGINT is ROS 2's normal shutdown request. Escalate only if nodes remain.
+        # CSV STOP & HOLD is a controlled cancellation request. Do not send
+        # SIGTERM/SIGKILL automatically: that could interrupt the player's
+        # MoveIt action-cancel and zero-velocity shutdown sequence.
         self._signal_process_group(pgid, signal.SIGINT, mode_name)
+        if process_attribute == "csv_process":
+            status_label.setText("STATUS: STOP & HOLD REQUESTED — WAITING FOR CONTROLLER")
+            self.write_terminal(
+                "[CSV SERVO PLAYER] Graceful stop requested. Waiting for MoveIt cancellation and Servo zero-velocity shutdown."
+            )
+            QTimer.singleShot(
+                15000,
+                lambda attr=process_attribute, group=pgid:
+                    self._csv_stop_timeout(attr, group)
+            )
+            return
+
         QTimer.singleShot(
             8000,
             lambda attr=process_attribute, group=pgid:
                 self._escalate_shutdown(attr, group, signal.SIGTERM, 3000)
         )
+
+    def _csv_stop_timeout(self, process_attribute, pgid):
+        process = getattr(self, process_attribute)
+        if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            return
+        status_label, mode_name = self._process_info(process_attribute)
+        self.write_terminal(
+            f"[{mode_name}] WARNING: controlled stop is taking longer than 15 seconds. "
+            "No force-kill was sent; verify the robot/controller state before taking further action."
+        )
+        status_label.setText("STATUS: STOP REQUEST PENDING — VERIFY ROBOT")
+        # Keep STOP & HOLD available for a repeated SIGINT request.
+        self.csv_stop_button.setText("RETRY STOP")
+        self.csv_stop_button.setEnabled(True)
 
     def _escalate_shutdown(self, process_attribute, pgid, sig, next_delay):
         status_label, mode_name = self._process_info(process_attribute)
@@ -1314,6 +1346,12 @@ class RobotControlPage(PlaceholderPage):
 
         if process_attribute in self._stopping:
             status_label.setText("STATUS: CLEANING UP REMAINING PROCESSES...")
+            if process_attribute == "csv_process":
+                QTimer.singleShot(
+                    500,
+                    lambda attr=process_attribute, group=pgid:
+                        self._finalize_shutdown(attr, group)
+                )
             return
 
         # A launcher can exit while a child ROS node remains. Clean the
@@ -1408,9 +1446,32 @@ class RobotControlPage(PlaceholderPage):
             working_directory=script_path.parent
         )
 
+    def stop_csv_player(self):
+        process = self.csv_process
+        if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            self.csv_status.setText("STATUS: CSV PLAYER IS NOT RUNNING")
+            self._set_launch_button_state("csv_process", False)
+            return
+
+        if "csv_process" in self._stopping:
+            pgid = self._process_groups.get("csv_process")
+            self._signal_process_group(pgid, signal.SIGINT, "CSV SERVO PLAYER")
+            self.write_terminal(
+                "[CSV SERVO PLAYER] Repeated STOP & HOLD signal sent."
+            )
+            self.csv_stop_button.setEnabled(False)
+            QTimer.singleShot(
+                15000,
+                lambda attr="csv_process", group=pgid:
+                    self._csv_stop_timeout(attr, group)
+            )
+            return
+
+        self._stop_moveit("csv_process")
+
     def start_csv_dry_run(self):
         if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:
-            self._stop_moveit("csv_process")
+            self.stop_csv_player()
             return
         script_path = (
             Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
@@ -1432,7 +1493,7 @@ class RobotControlPage(PlaceholderPage):
 
     def start_csv_execute(self):
         if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:
-            self._stop_moveit("csv_process")
+            self.stop_csv_player()
             return
         script_path = (
             Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"

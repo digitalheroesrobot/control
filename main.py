@@ -302,7 +302,6 @@ class DevicePage(QWidget):
             "font-size: 12px;"
         )
         self.motor_button.clicked.connect(self.open_motor_calibration)
-        main.addWidget(self.motor_button)
 
         # Launch the standalone OpenArmX Motor Manager using its dedicated
         # Miniconda environment, with PYTHONPATH explicitly removed.
@@ -313,7 +312,13 @@ class DevicePage(QWidget):
             "font-size: 12px;"
         )
         self.motor_manager_button.clicked.connect(self.open_motor_manager)
-        main.addWidget(self.motor_manager_button)
+
+        # Keep both launcher buttons on the same horizontal row.
+        motor_button_row = QHBoxLayout()
+        motor_button_row.setSpacing(10)
+        motor_button_row.addWidget(self.motor_button, 1)
+        motor_button_row.addWidget(self.motor_manager_button, 1)
+        main.addLayout(motor_button_row)
 
         terminal_panel = HUDPanel("TERMINAL OUTPUT")
         self.terminal = QPlainTextEdit()

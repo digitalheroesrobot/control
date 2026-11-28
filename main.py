@@ -309,7 +309,7 @@ class DevicePage(QWidget):
         legend.add_layout(self.create_legend_row(
             COLORS["dead"], "GRAY", "Target PEAK USB adapter not detected."
         ))
-        main.add_widget(legend)
+        main.addWidget(legend)
 
         note = QLabel(
             "NOTE: lsusb identifies the PEAK adapter model but cannot by itself map a "

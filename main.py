@@ -323,8 +323,8 @@ class DevicePage(QWidget):
         terminal_panel = HUDPanel("TERMINAL OUTPUT")
         self.terminal = QPlainTextEdit()
         self.terminal.setReadOnly(True)
-        self.terminal.setMinimumHeight(150)
-        self.terminal.setMaximumBlockCount(1500)
+        self.terminal.setMinimumHeight(320)
+        self.terminal.setMaximumBlockCount(3000)
         self.terminal.setPlaceholderText(
             "USB detection, executed commands, command output and errors will appear here."
         )
@@ -898,8 +898,6 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(ParametersPage(), "04  PARAMETERS")
 
         main.addWidget(self.tabs, 1)
-        main.addWidget(self.create_console())
-        main.addWidget(self.create_status_bar())
 
     def create_header(self):
         panel = QFrame()

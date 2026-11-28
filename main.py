@@ -223,189 +223,136 @@ class PlaceholderPage(QWidget):
 
 class DevicePage(QWidget):
     PEAK_USB_ID = "0c72:0012"
+    REQUIRED_USB_COUNT = 2
     CAN_BITRATE = 1000000
-    REFRESH_INTERVAL_MS = 3000
 
     def __init__(self, log_callback=None):
         super().__init__()
-
         self.log_callback = log_callback or (lambda message: None)
         self.can_process = None
-        self.process_output = ""
-
         self.can_widgets = {}
 
         main = QVBoxLayout(self)
         main.setContentsMargins(12, 12, 12, 12)
-        main.setSpacing(12)
+        main.setSpacing(10)
 
         heading = QLabel("DEVICE CONNECTION")
         heading.setObjectName("Section")
         main.addWidget(heading)
 
         description = QLabel(
-            "PEAK PCAN-USB DETECTION / CLASSIC CAN INTERFACE CONFIGURATION"
+            "DUAL PEAK PCAN-USB FD  /  CLASSIC CAN 1 Mbps  /  CAN0 RIGHT · CAN1 LEFT"
         )
         description.setObjectName("Dim")
         main.addWidget(description)
 
-        # USB hardware summary
-        usb_panel = HUDPanel("USB HARDWARE DETECTION  /  LSUSB")
+        usb_panel = HUDPanel("USB HARDWARE CHECK")
         usb_row = QHBoxLayout()
-
-        self.usb_led = self.create_led(COLORS["dead"])
-        usb_row.addWidget(self.usb_led)
-
-        self.usb_summary = QLabel("USB DEVICES: CHECKING...")
+        self.usb_summary = QLabel("WAITING FOR CONNECTION COMMAND")
         self.usb_summary.setObjectName("Value")
         usb_row.addWidget(self.usb_summary, 1)
-
-        self.usb_refresh_button = QPushButton("REFRESH USB")
-        self.usb_refresh_button.clicked.connect(self.refresh_status)
-        usb_row.addWidget(self.usb_refresh_button)
-
         usb_panel.add_layout(usb_row)
-
         self.usb_detail = QLabel(
-            "Target adapter: PEAK PCAN-USB FD  |  USB ID 0c72:0012"
+            "Required: 2 × PEAK PCAN-USB FD (USB ID 0c72:0012)"
         )
         self.usb_detail.setObjectName("Dim")
         usb_panel.add_widget(self.usb_detail)
         main.addWidget(usb_panel)
 
-        # Individual CAN status panels
-        grid = QGridLayout()
-        grid.setSpacing(12)
-        grid.addWidget(self.create_can_panel("can0", "RIGHT ARM"), 0, 0)
-        grid.addWidget(self.create_can_panel("can1", "LEFT ARM"), 0, 1)
-        main.addLayout(grid)
+        can_grid = QGridLayout()
+        can_grid.setSpacing(12)
+        can_grid.addWidget(self.create_can_panel("can0", "RIGHT ARM"), 0, 0)
+        can_grid.addWidget(self.create_can_panel("can1", "LEFT ARM"), 0, 1)
+        main.addLayout(can_grid)
 
-        # Global connection action
-        action_panel = HUDPanel("CAN COMMUNICATION SETUP")
+        action_panel = HUDPanel("CONNECTION CONTROL")
         self.connect_button = QPushButton("CONNECT BOTH CAN INTERFACES")
         self.connect_button.setMinimumHeight(48)
         self.connect_button.setStyleSheet(
-            f"color: {COLORS['cyan']};"
-            f"border: 1px solid {COLORS['cyan']};"
+            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
             "font-size: 12px;"
         )
         self.connect_button.clicked.connect(self.connect_both_can)
         action_panel.add_widget(self.connect_button)
 
-        self.connection_message = QLabel(
-            "READY  |  CLASSIC CAN  |  1,000,000 bit/s"
-        )
+        self.connection_message = QLabel("STANDBY — PRESS CONNECT")
         self.connection_message.setObjectName("Dim")
         action_panel.add_widget(self.connection_message)
         main.addWidget(action_panel)
 
-        legend = HUDPanel("STATUS INDICATOR LEGEND")
-        legend.add_layout(self.create_legend_row(
-            COLORS["green"], "GREEN", "PEAK USB adapter detected by lsusb; CAN not yet confirmed UP."
-        ))
-        legend.add_layout(self.create_legend_row(
-            COLORS["blue"], "BLUE", "CAN interface configured as classic CAN at 1 Mbps and interface UP."
-        ))
-        legend.add_layout(self.create_legend_row(
-            COLORS["dead"], "GRAY", "Target PEAK USB adapter not detected."
-        ))
-        main.addWidget(legend)
-
-        note = QLabel(
-            "NOTE: lsusb identifies the PEAK adapter model but cannot by itself map a "
-            "specific USB adapter to can0 or can1. Blue indicates Linux interface state, "
-            "not verified motor communication. This operation does not initialize motor zero."
+        terminal_panel = HUDPanel("TERMINAL OUTPUT")
+        self.terminal = QPlainTextEdit()
+        self.terminal.setReadOnly(True)
+        self.terminal.setMinimumHeight(150)
+        self.terminal.setMaximumBlockCount(1500)
+        self.terminal.setPlaceholderText(
+            "USB detection, executed commands, command output and errors will appear here."
         )
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color: {COLORS['orange']};")
-        main.addWidget(note)
+        terminal_panel.add_widget(self.terminal)
+        main.addWidget(terminal_panel, 1)
 
-        main.addStretch()
+        self.write_terminal("DEVICE CONNECTION PAGE READY.")
+        self.write_terminal("Press CONNECT to check both USB adapters and configure CAN0/CAN1.")
 
-        self.refresh_timer = QTimer(self)
-        self.refresh_timer.timeout.connect(self.refresh_status)
-        self.refresh_timer.start(self.REFRESH_INTERVAL_MS)
-
+        # Status is refreshed only after a connection attempt or command completion.
+        # This prevents a background refresh from implying that an old state is a new connection.
         self.refresh_status()
+
+    def write_terminal(self, message):
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        line = f"[{timestamp}] {message}"
+        self.terminal.appendPlainText(line)
+        self.log_callback(message)
 
     @staticmethod
     def create_led(color):
         led = QLabel()
-        led.setFixedSize(15, 15)
+        led.setFixedSize(18, 18)
         led.setStyleSheet(
             f"background-color: {color};"
-            "border: 1px solid #AAB7C4;"
-            "border-radius: 7px;"
+            "border: 1px solid #AAB7C4; border-radius: 9px;"
         )
         return led
-
-    @staticmethod
-    def create_legend_row(color, name, description):
-        row = QHBoxLayout()
-        led = DevicePage.create_led(color)
-        row.addWidget(led)
-
-        name_label = QLabel(name)
-        name_label.setMinimumWidth(55)
-        name_label.setStyleSheet(f"color: {color}; font-weight: bold;")
-        row.addWidget(name_label)
-
-        desc = QLabel(description)
-        desc.setObjectName("Dim")
-        desc.setWordWrap(True)
-        row.addWidget(desc, 1)
-        return row
-
-    def create_can_panel(self, interface, arm):
-        panel = HUDPanel(f"{interface.upper()}  /  {arm}")
-
-        top = QHBoxLayout()
-        led = self.create_led(COLORS["dead"])
-        top.addWidget(led)
-
-        status = QLabel("USB NOT DETECTED")
-        status.setObjectName("Value")
-        status.setStyleSheet(f"color: {COLORS['dead']};")
-        top.addWidget(status, 1)
-
-        panel.add_layout(top)
-
-        interface_label = QLabel("INTERFACE: NOT AVAILABLE")
-        interface_label.setObjectName("Dim")
-        panel.add_widget(interface_label)
-
-        bitrate_label = QLabel("BITRATE: --")
-        bitrate_label.setObjectName("Dim")
-        panel.add_widget(bitrate_label)
-
-        self.can_widgets[interface] = {
-            "led": led,
-            "status": status,
-            "interface": interface_label,
-            "bitrate": bitrate_label,
-        }
-
-        return panel
 
     def set_led(self, led, color):
         led.setStyleSheet(
             f"background-color: {color};"
-            "border: 1px solid #AAB7C4;"
-            "border-radius: 7px;"
+            "border: 1px solid #AAB7C4; border-radius: 9px;"
         )
+
+    def create_can_panel(self, interface, arm):
+        panel = HUDPanel(f"{interface.upper()}  /  {arm}")
+        row = QHBoxLayout()
+        led = self.create_led(COLORS["dead"])
+        row.addWidget(led)
+
+        status = QLabel("NOT CONNECTED")
+        status.setStyleSheet(
+            f"color: {COLORS['dim']}; font-size: 16px; font-weight: bold;"
+        )
+        row.addWidget(status, 1)
+        panel.add_layout(row)
+
+        detail = QLabel("WAITING FOR CONNECTION")
+        detail.setObjectName("Dim")
+        panel.add_widget(detail)
+
+        self.can_widgets[interface] = {
+            "led": led,
+            "status": status,
+            "detail": detail,
+        }
+        return panel
 
     def detect_peak_usb(self):
         lsusb_path = shutil.which("lsusb")
         if not lsusb_path:
-            return None, "lsusb command not found"
+            return None, "lsusb command not found (install usbutils)"
 
         try:
             result = subprocess.run(
-                [lsusb_path],
-                capture_output=True,
-                text=True,
-                timeout=2.0,
-                check=False,
+                [lsusb_path], capture_output=True, text=True,
+                timeout=3.0, check=False
             )
         except (subprocess.TimeoutExpired, OSError) as exc:
             return None, str(exc)
@@ -414,8 +361,7 @@ class DevicePage(QWidget):
             return None, result.stderr.strip() or "lsusb failed"
 
         matches = [
-            line.strip()
-            for line in result.stdout.splitlines()
+            line.strip() for line in result.stdout.splitlines()
             if self.PEAK_USB_ID.lower() in line.lower()
         ]
         return len(matches), matches
@@ -424,23 +370,21 @@ class DevicePage(QWidget):
     def inspect_can_interface(interface):
         ip_path = shutil.which("ip")
         if not ip_path:
-            return {"exists": False, "up": False, "bitrate": None,
-                    "error": "ip command not found"}
+            return {"exists": False, "up": False, "kind": None,
+                    "bitrate": None, "error": "ip command not found"}
 
         try:
             result = subprocess.run(
                 [ip_path, "-details", "-json", "link", "show", "dev", interface],
-                capture_output=True,
-                text=True,
-                timeout=2.0,
-                check=False,
+                capture_output=True, text=True, timeout=3.0, check=False
             )
         except (subprocess.TimeoutExpired, OSError) as exc:
-            return {"exists": False, "up": False, "bitrate": None,
-                    "error": str(exc)}
+            return {"exists": False, "up": False, "kind": None,
+                    "bitrate": None, "error": str(exc)}
 
         if result.returncode != 0:
-            return {"exists": False, "up": False, "bitrate": None,
+            return {"exists": False, "up": False, "kind": None,
+                    "bitrate": None,
                     "error": result.stderr.strip() or "interface not found"}
 
         try:
@@ -448,124 +392,152 @@ class DevicePage(QWidget):
             if not items:
                 raise ValueError("empty ip link response")
             item = items[0]
-            flags = item.get("flags", [])
-            linkinfo = item.get("linkinfo", {})
+            linkinfo = item.get("linkinfo", {}) or {}
             info_data = linkinfo.get("info_data", {}) or {}
             kind = linkinfo.get("info_kind")
+            flags = item.get("flags", [])
             bitrate = info_data.get("bitrate")
             is_up = "UP" in flags and kind == "can"
             return {
-                "exists": True,
-                "up": is_up,
-                "bitrate": bitrate,
-                "error": None,
+                "exists": True, "up": is_up, "kind": kind,
+                "bitrate": bitrate, "error": None
             }
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            return {"exists": False, "up": False, "bitrate": None,
-                    "error": f"cannot parse ip output: {exc}"}
+            return {"exists": False, "up": False, "kind": None,
+                    "bitrate": None, "error": f"cannot parse ip output: {exc}"}
+
+    def set_can_display(self, interface, connected, detail):
+        widgets = self.can_widgets[interface]
+        color = COLORS["red"] if connected else COLORS["dead"]
+        self.set_led(widgets["led"], color)
+        widgets["status"].setText(
+            f"{interface.upper()} CONNECTED" if connected
+            else f"{interface.upper()} NOT CONNECTED"
+        )
+        widgets["status"].setStyleSheet(
+            f"color: {color}; font-size: 16px; font-weight: bold;"
+        )
+        widgets["detail"].setText(detail)
 
     def refresh_status(self):
         usb_count, usb_info = self.detect_peak_usb()
-
         if usb_count is None:
-            self.set_led(self.usb_led, COLORS["dead"])
-            self.usb_summary.setText("USB DETECTION ERROR")
+            self.usb_summary.setText("USB CHECK ERROR")
             self.usb_summary.setStyleSheet(f"color: {COLORS['orange']};")
             self.usb_detail.setText(str(usb_info))
-        elif usb_count == 0:
-            self.set_led(self.usb_led, COLORS["dead"])
-            self.usb_summary.setText("PEAK USB: NOT DETECTED")
-            self.usb_summary.setStyleSheet(f"color: {COLORS['dead']};")
-            self.usb_detail.setText(
-                f"No device with USB ID {self.PEAK_USB_ID} was found by lsusb."
+            return
+
+        if usb_count < self.REQUIRED_USB_COUNT:
+            self.usb_summary.setText(
+                f"USB CHECK FAILED — FOUND {usb_count} / REQUIRED {self.REQUIRED_USB_COUNT}"
             )
-        else:
-            self.set_led(self.usb_led, COLORS["green"])
-            self.usb_summary.setText(f"PEAK USB DETECTED: {usb_count}")
-            self.usb_summary.setStyleSheet(f"color: {COLORS['green']};")
-            self.usb_detail.setText(" | ".join(usb_info))
+            self.usb_summary.setStyleSheet(f"color: {COLORS['red']};")
+            self.usb_detail.setText(
+                "Detected: " + (" | ".join(usb_info) if usb_info else "No PEAK adapter found")
+            )
+            for interface in ("can0", "can1"):
+                self.set_can_display(interface, False, "USB CHECK NOT PASSED")
+            return
+
+        self.usb_summary.setText(
+            f"USB CHECK PASSED — {usb_count} PEAK ADAPTERS DETECTED"
+        )
+        self.usb_summary.setStyleSheet(f"color: {COLORS['green']};")
+        self.usb_detail.setText(" | ".join(usb_info))
 
         for interface in ("can0", "can1"):
             info = self.inspect_can_interface(interface)
-            widgets = self.can_widgets[interface]
-
-            if usb_count is None or usb_count == 0:
-                color = COLORS["dead"]
-                status_text = "USB NOT DETECTED"
-            elif info["up"]:
-                color = COLORS["blue"]
-                status_text = "CAN INTERFACE UP"
-            else:
-                color = COLORS["green"]
-                status_text = "USB DETECTED / CAN OFFLINE"
-
-            self.set_led(widgets["led"], color)
-            widgets["status"].setText(status_text)
-            widgets["status"].setStyleSheet(
-                f"color: {color}; font-size: 15px; font-weight: bold;"
+            connected = (
+                info["exists"] and info["up"] and
+                info["kind"] == "can" and
+                info["bitrate"] == self.CAN_BITRATE
             )
-
-            if info["exists"]:
-                widgets["interface"].setText(
-                    f"INTERFACE: PRESENT  |  FLAGS: {'UP' if info['up'] else 'DOWN'}"
-                )
-                bitrate = info["bitrate"]
-                widgets["bitrate"].setText(
-                    f"BITRATE: {bitrate} bit/s" if bitrate is not None
-                    else "BITRATE: NOT REPORTED"
-                )
+            if connected:
+                detail = "CLASSIC CAN  |  1,000,000 bit/s  |  LINK UP"
             else:
-                widgets["interface"].setText(
-                    f"INTERFACE: NOT AVAILABLE  |  {info['error']}"
+                detail = info["error"] or (
+                    f"KIND={info['kind']}  UP={info['up']}  "
+                    f"BITRATE={info['bitrate']}"
                 )
-                widgets["bitrate"].setText("BITRATE: --")
+            self.set_can_display(interface, connected, detail)
 
     def connect_both_can(self):
         if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
             return
 
+        self.set_can_display("can0", False, "CONNECTION SEQUENCE IN PROGRESS")
+        self.set_can_display("can1", False, "CONNECTION SEQUENCE IN PROGRESS")
+
+        self.write_terminal("$ lsusb")
         usb_count, usb_info = self.detect_peak_usb()
-        if usb_count is None or usb_count == 0:
-            QMessageBox.warning(
-                self,
-                "PEAK USB NOT DETECTED",
-                "lsusb에서 PEAK PCAN-USB FD (0c72:0012)를 찾지 못했습니다.\n"
-                "USB 연결과 전원을 확인한 뒤 다시 시도하세요."
-            )
-            self.refresh_status()
+        if usb_count is None:
+            self.write_terminal(f"USB CHECK ERROR: {usb_info}")
+            self.usb_summary.setText("USB CHECK ERROR")
+            self.usb_summary.setStyleSheet(f"color: {COLORS['red']};")
+            QMessageBox.warning(self, "USB CHECK ERROR", str(usb_info))
             return
 
+        self.usb_summary.setText(f"USB ADAPTERS DETECTED: {usb_count}")
+        self.usb_summary.setStyleSheet(f"color: {COLORS['green'] if usb_count >= 2 else COLORS['red']};")
+        for line in usb_info:
+            self.write_terminal(line)
+
+        if usb_count < self.REQUIRED_USB_COUNT:
+            message = (
+                f"USB CHECK FAILED: found {usb_count}, "
+                f"but {self.REQUIRED_USB_COUNT} PEAK adapters are required."
+            )
+            self.write_terminal(message)
+            self.usb_detail.setText(message)
+            self.connection_message.setText("USB CHECK FAILED — CAN COMMANDS NOT RUN")
+            self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
+            self.set_can_display("can0", False, "USB CHECK FAILED")
+            self.set_can_display("can1", False, "USB CHECK FAILED")
+            QMessageBox.warning(self, "PEAK USB CHECK FAILED", message)
+            return
+
+        self.usb_detail.setText("Both PEAK USB adapters detected. USB check passed.")
+        self.write_terminal("USB CHECK PASSED: both PEAK USB adapters detected.")
         password, accepted = QInputDialog.getText(
-            self,
-            "Administrator Authentication",
-            "Linux sudo password:",
-            QLineEdit.EchoMode.Password,
+            self, "Administrator Authentication", "Linux sudo password:",
+            QLineEdit.EchoMode.Password
         )
         if not accepted:
-            self.log_callback("CAN setup cancelled by user.")
+            self.write_terminal("Connection sequence cancelled by user.")
             return
 
-        # Commands are executed sequentially in one privileged shell.
-        # Each return code is retained so a failed step is visible.
         script = r"""
 set +e
+echo "=== CONFIGURE CAN0 (RIGHT ARM) ==="
+echo "$ sudo ip link set can0 down"
 ip link set can0 down
 c00=$?
+echo "exit_code=$c00"
+echo "$ sudo ip link set can0 type can bitrate 1000000"
 ip link set can0 type can bitrate 1000000
 c01=$?
+echo "exit_code=$c01"
+echo "$ sudo ip link set can0 up"
 ip link set can0 up
 c02=$?
+echo "exit_code=$c02"
 
+echo "=== CONFIGURE CAN1 (LEFT ARM) ==="
+echo "$ sudo ip link set can1 down"
 ip link set can1 down
 c10=$?
+echo "exit_code=$c10"
+echo "$ sudo ip link set can1 type can bitrate 1000000"
 ip link set can1 type can bitrate 1000000
 c11=$?
+echo "exit_code=$c11"
+echo "$ sudo ip link set can1 up"
 ip link set can1 up
 c12=$?
+echo "exit_code=$c12"
 
 echo "CAN0_RESULTS=$c00,$c01,$c02"
 echo "CAN1_RESULTS=$c10,$c11,$c12"
-
 if [ "$c00" -ne 0 ] || [ "$c01" -ne 0 ] || [ "$c02" -ne 0 ] || \
    [ "$c10" -ne 0 ] || [ "$c11" -ne 0 ] || [ "$c12" -ne 0 ]; then
     exit 1
@@ -574,31 +546,23 @@ exit 0
 """
 
         self.connect_button.setEnabled(False)
-        self.connect_button.setText("CONNECTING CAN0 + CAN1...")
-        self.connection_message.setText(
-            "EXECUTING CAN SETUP COMMANDS — PLEASE WAIT"
-        )
+        self.connect_button.setText("CONNECTING...")
+        self.connection_message.setText("CONFIGURING CAN0 AND CAN1...")
         self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
-        self.process_output = ""
+        self.write_terminal("$ sudo ip link set can0 down")
+        self.write_terminal("$ sudo ip link set can0 type can bitrate 1000000")
+        self.write_terminal("$ sudo ip link set can0 up")
+        self.write_terminal("$ sudo ip link set can1 down")
+        self.write_terminal("$ sudo ip link set can1 type can bitrate 1000000")
+        self.write_terminal("$ sudo ip link set can1 up")
 
         self.can_process = QProcess(self)
-        self.can_process.setProcessChannelMode(
-            QProcess.ProcessChannelMode.MergedChannels
-        )
+        self.can_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.can_process.readyReadStandardOutput.connect(self.read_process_output)
         self.can_process.finished.connect(self.on_can_process_finished)
         self.can_process.errorOccurred.connect(self.on_can_process_error)
-
-        self.log_callback("Starting classic CAN setup: can0 + can1 at 1 Mbps.")
-        self.can_process.start(
-            "sudo",
-            ["-S", "-p", "", "/bin/bash", "-c", script],
-        )
-
-        # Password is sent through stdin, never placed in command arguments or logs.
-        self.can_process.started.connect(
-            lambda: self.send_sudo_password(password)
-        )
+        self.can_process.started.connect(lambda: self.send_sudo_password(password))
+        self.can_process.start("sudo", ["-S", "-p", "", "/bin/bash", "-c", script])
 
     def send_sudo_password(self, password):
         if self.can_process is not None:
@@ -612,38 +576,65 @@ exit 0
         chunk = bytes(self.can_process.readAllStandardOutput()).decode(
             "utf-8", errors="replace"
         )
-        self.process_output += chunk
         for line in chunk.splitlines():
-            clean = line.strip()
-            if clean:
-                self.log_callback(f"CAN SETUP: {clean}")
+            if line.strip():
+                self.write_terminal(line.rstrip())
 
     def on_can_process_finished(self, exit_code, exit_status):
         self.read_process_output()
         self.connect_button.setEnabled(True)
         self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
 
-        self.refresh_status()
+        usb_count, _ = self.detect_peak_usb()
+        results = {
+            interface: self.inspect_can_interface(interface)
+            for interface in ("can0", "can1")
+        }
+        all_connected = usb_count is not None and usb_count >= 2
+        for interface, info in results.items():
+            connected = (
+                all_connected and info["exists"] and info["up"] and
+                info["kind"] == "can" and
+                info["bitrate"] == self.CAN_BITRATE
+            )
+            detail = (
+                "CLASSIC CAN  |  1,000,000 bit/s  |  LINK UP"
+                if connected else
+                (info["error"] or
+                 f"KIND={info['kind']}  UP={info['up']}  BITRATE={info['bitrate']}")
+            )
+            self.set_can_display(interface, connected, detail)
+            self.write_terminal(
+                f"{interface}: {'CONNECTED' if connected else 'NOT CONNECTED'} — {detail}"
+            )
 
-        if exit_status == QProcess.ExitStatus.NormalExit and exit_code == 0:
-            self.connection_message.setText(
-                "CAN SETUP COMMANDS COMPLETED — VERIFY INTERFACE STATUS BELOW"
-            )
+        success = (
+            exit_status == QProcess.ExitStatus.NormalExit and
+            exit_code == 0 and
+            all(
+                info["exists"] and info["up"] and
+                info["kind"] == "can" and
+                info["bitrate"] == self.CAN_BITRATE
+                for info in results.values()
+            ) and all_connected
+        )
+
+        if success:
+            self.connection_message.setText("BOTH CAN INTERFACES CONNECTED")
             self.connection_message.setStyleSheet(
-                f"color: {COLORS['blue']}; font-weight: bold;"
+                f"color: {COLORS['red']}; font-weight: bold;"
             )
-            self.log_callback("CAN setup commands completed successfully.")
+            self.write_terminal("SUCCESS: CAN0 AND CAN1 ARE CONFIGURED AND UP.")
         else:
             self.connection_message.setText(
-                f"CAN SETUP FAILED (exit code {exit_code}) — CHECK EVENT MONITOR"
+                f"CONNECTION INCOMPLETE — PROCESS EXIT CODE {exit_code}"
             )
             self.connection_message.setStyleSheet(
-                f"color: {COLORS['orange']}; font-weight: bold;"
+                f"color: {COLORS['red']}; font-weight: bold;"
             )
-            self.log_callback(
-                f"CAN setup failed (exit={exit_code}, status={exit_status})."
+            self.write_terminal(
+                f"FAILED/INCOMPLETE: exit={exit_code}, process_status={exit_status}."
             )
-
         self.can_process = None
 
     def on_can_process_error(self, error):
@@ -651,7 +642,7 @@ exit 0
         self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
         self.connection_message.setText(f"PROCESS ERROR: {error}")
         self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
-        self.log_callback(f"CAN setup process error: {error}")
+        self.write_terminal(f"QPROCESS ERROR: {error}")
         self.can_process = None
 
 

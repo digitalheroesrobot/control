@@ -19,6 +19,7 @@
 
 import json
 import os
+import signal
 import shutil
 import subprocess
 import sys
@@ -931,8 +932,7 @@ class RobotControlPage(PlaceholderPage):
 
         process = getattr(self, process_attribute)
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            status_label.setText(f"STATUS: {mode_name} ALREADY RUNNING")
-            self.write_terminal(f"[{mode_name}] Launch request ignored: process is already running.")
+            self._stop_moveit(process, process_attribute, status_label, mode_name)
             return
 
         command = (
@@ -945,8 +945,10 @@ class RobotControlPage(PlaceholderPage):
 
         try:
             process = QProcess(self)
-            process.setProgram("bash")
-            process.setArguments(["-lc", command])
+            # Start a dedicated process group so the second button press can
+            # stop the shell script and all ROS/MoveIt child processes together.
+            process.setProgram("setsid")
+            process.setArguments(["bash", "-lc", command])
             process.setWorkingDirectory(str(self.MOVEIT_DIR))
             process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
             process.readyReadStandardOutput.connect(
@@ -964,6 +966,7 @@ class RobotControlPage(PlaceholderPage):
             self.write_terminal(f"[{mode_name}] Starting command:")
             self.write_terminal(command)
             process.start()
+            self._set_launch_button_state(process_attribute, True)
             status_label.setText("STATUS: STARTING...")
         except Exception as exc:
             status_label.setText("STATUS: LAUNCH FAILED")
@@ -974,10 +977,58 @@ class RobotControlPage(PlaceholderPage):
                 str(exc)
             )
 
+    def _set_launch_button_state(self, process_attribute, running):
+        if process_attribute == "sim_process":
+            self.sim_button.setText("STOP SIMULATION" if running else "START SIMULATION")
+        elif process_attribute == "real_process":
+            self.real_button.setText("STOP REAL ROBOT" if running else "START REAL ROBOT")
+
+    def _stop_moveit(self, process, process_attribute, status_label, mode_name):
+        if process.state() == QProcess.ProcessState.NotRunning:
+            self._set_launch_button_state(process_attribute, False)
+            return
+
+        pid = int(process.processId())
+        self.write_terminal(f"[{mode_name}] STOP requested. Sending SIGINT to process group {pid}.")
+        status_label.setText("STATUS: STOPPING...")
+        try:
+            os.killpg(pid, signal.SIGINT)
+        except ProcessLookupError:
+            self.write_terminal(f"[{mode_name}] Process group {pid} already exited.")
+        except Exception as exc:
+            self.write_terminal(f"[{mode_name}] Could not send SIGINT: {exc}")
+            try:
+                process.terminate()
+            except Exception:
+                pass
+
+        # If ROS/MoveIt does not shut down cleanly, force-stop the process group.
+        QTimer.singleShot(
+            8000,
+            lambda p=process, pid_value=pid, label=status_label, m=mode_name:
+                self._force_stop_moveit(p, pid_value, label, m)
+        )
+
+    def _force_stop_moveit(self, process, pid, status_label, mode_name):
+        if process.state() == QProcess.ProcessState.NotRunning:
+            return
+        self.write_terminal(
+            f"[{mode_name}] Graceful shutdown timed out; sending SIGKILL to process group {pid}."
+        )
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except Exception as exc:
+            self.write_terminal(f"[{mode_name}] Force-stop error: {exc}")
+            process.kill()
+
     def _process_finished(self, status_label, mode_name, exit_code, exit_status):
+        process_attribute = "sim_process" if mode_name == "SIMULATION" else "real_process"
+        self._set_launch_button_state(process_attribute, False)
         status_label.setText(
             f"STATUS: EXITED (CODE {exit_code})"
-            if exit_code == 0 else f"STATUS: FAILED (CODE {exit_code})"
+            if exit_code == 0 else f"STATUS: STOPPED / EXITED (CODE {exit_code})"
         )
         self.write_terminal(
             f"[{mode_name}] Process finished: exit_code={exit_code}, "
@@ -985,6 +1036,8 @@ class RobotControlPage(PlaceholderPage):
         )
 
     def _process_error(self, status_label, mode_name, error):
+        process_attribute = "sim_process" if mode_name == "SIMULATION" else "real_process"
+        self._set_launch_button_state(process_attribute, False)
         status_label.setText("STATUS: PROCESS ERROR")
         self.write_terminal(f"[{mode_name}] PROCESS ERROR: {error}.")
 

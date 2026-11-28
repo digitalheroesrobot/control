@@ -885,30 +885,21 @@ class RobotControlPage(PlaceholderPage):
 
         self.layout().insertLayout(2, grid)
 
-        # Terminal layout: SIMULATION + REAL ROBOT share the left 60%;
-        # LEFT ARM SERVO occupies the right 40%.
+        # One shared terminal for SIMULATION and REAL ROBOT on the left (60%),
+        # and one dedicated LEFT ARM SERVO terminal on the right (40%).
         terminal_columns = QHBoxLayout()
         terminal_columns.setSpacing(12)
 
-        left_terminal_column = QVBoxLayout()
-        left_terminal_column.setSpacing(10)
-
-        self.sim_terminal = self._create_mode_terminal(
-            "SIMULATION ENV", "Simulation ROS 2 output will appear here.",
-            self.clear_sim_terminal
+        self.environment_terminal = self._create_mode_terminal(
+            "SIMULATION ENV  /  REAL ROBOT ENV",
+            "Simulation and real robot ROS 2 output will appear here.",
+            self.clear_environment_terminal
         )
-        left_terminal_column.addWidget(self.sim_terminal["panel"], 1)
-
-        self.real_terminal = self._create_mode_terminal(
-            "REAL ROBOT ENV", "Real robot / CAN / MoveIt output will appear here.",
-            self.clear_real_terminal
-        )
-        left_terminal_column.addWidget(self.real_terminal["panel"], 1)
-
-        terminal_columns.addLayout(left_terminal_column, 3)
+        terminal_columns.addWidget(self.environment_terminal["panel"], 3)
 
         self.servo_terminal = self._create_mode_terminal(
-            "LEFT ARM SERVO", "Left-arm Servo ROS 2 output will appear here.",
+            "LEFT ARM SERVO",
+            "Left-arm Servo ROS 2 output will appear here.",
             self.clear_servo_terminal
         )
         terminal_columns.addWidget(self.servo_terminal["panel"], 2)
@@ -916,7 +907,7 @@ class RobotControlPage(PlaceholderPage):
         self.layout().addLayout(terminal_columns, 1)
 
         self.write_terminal("ROBOT CONTROL PAGE READY.")
-        self.write_terminal("SIMULATION and REAL ROBOT logs are separated on the left; LEFT SERVO logs are on the right.")
+        self.write_terminal("SIMULATION and REAL ROBOT share the left terminal; LEFT SERVO has its own right terminal.")
 
     def _create_mode_terminal(self, title, placeholder, clear_callback):
         panel = HUDPanel(title)
@@ -941,10 +932,8 @@ class RobotControlPage(PlaceholderPage):
         return {"panel": panel, "output": output}
 
     def _terminal_for_mode(self, mode_name):
-        if mode_name == "SIMULATION":
-            return self.sim_terminal["output"]
-        if mode_name == "REAL ROBOT":
-            return self.real_terminal["output"]
+        if mode_name in ("SIMULATION", "REAL ROBOT"):
+            return self.environment_terminal["output"]
         if mode_name == "LEFT SERVO":
             return self.servo_terminal["output"]
         return None
@@ -953,7 +942,7 @@ class RobotControlPage(PlaceholderPage):
         if not message:
             return
 
-        # Infer the destination from the standard process log prefix.
+        # Simulation and real-robot output intentionally share one terminal.
         if mode_name is None:
             text = str(message)
             if text.startswith("[SIMULATION]"):
@@ -963,29 +952,22 @@ class RobotControlPage(PlaceholderPage):
             elif text.startswith("[LEFT SERVO]"):
                 mode_name = "LEFT SERVO"
 
-        outputs = []
         if mode_name is None:
-            # General station messages are mirrored to all three views.
             outputs = [
-                self.sim_terminal["output"],
-                self.real_terminal["output"],
+                self.environment_terminal["output"],
                 self.servo_terminal["output"],
             ]
         else:
             target = self._terminal_for_mode(mode_name)
-            if target is not None:
-                outputs = [target]
+            outputs = [target] if target is not None else []
 
         for output in outputs:
             output.appendPlainText(str(message).rstrip("\\n"))
             scrollbar = output.verticalScrollBar()
             scrollbar.setValue(scrollbar.maximum())
 
-    def clear_sim_terminal(self):
-        self.sim_terminal["output"].clear()
-
-    def clear_real_terminal(self):
-        self.real_terminal["output"].clear()
+    def clear_environment_terminal(self):
+        self.environment_terminal["output"].clear()
 
     def clear_servo_terminal(self):
         self.servo_terminal["output"].clear()

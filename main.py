@@ -321,6 +321,18 @@ class DevicePage(QWidget):
         main.addLayout(motor_button_row)
 
         terminal_panel = HUDPanel("TERMINAL OUTPUT")
+        terminal_header = QHBoxLayout()
+        terminal_header.addStretch()
+        self.clear_terminal_button = QPushButton("CLEAR TERMINAL")
+        self.clear_terminal_button.setMinimumHeight(30)
+        self.clear_terminal_button.setStyleSheet(
+            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+            "font-size: 11px; padding: 3px 12px;"
+        )
+        self.clear_terminal_button.clicked.connect(self.clear_terminal)
+        terminal_header.addWidget(self.clear_terminal_button)
+        terminal_panel.add_layout(terminal_header)
+
         self.terminal = QPlainTextEdit()
         self.terminal.setReadOnly(True)
         self.terminal.setMinimumHeight(320)
@@ -341,6 +353,9 @@ class DevicePage(QWidget):
         self.refresh_timer.timeout.connect(self.refresh_status)
         self.refresh_timer.start(2000)
         self.refresh_status()
+
+    def clear_terminal(self):
+        self.terminal.clear()
 
     def write_terminal(self, message):
         timestamp = datetime.now().strftime("%H:%M:%S")

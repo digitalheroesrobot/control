@@ -1074,6 +1074,10 @@ class RobotControlPage(PlaceholderPage):
             self._process_groups[process_attribute] = pid
             _, mode_name = self._process_info(process_attribute)
             self.write_terminal(f"[{mode_name}] Dedicated process group established: {pid}.")
+            # STOP may be clicked while QProcess is still starting. If the
+            # process group becomes known afterward, deliver the pending signal.
+            if process_attribute in self._stopping:
+                self._signal_process_group(pid, signal.SIGINT, mode_name)
 
     def _process_info(self, process_attribute):
         mapping = {
@@ -1213,7 +1217,12 @@ class RobotControlPage(PlaceholderPage):
                 self.csv_stop_button.setEnabled(False)
 
     def _signal_process_group(self, pgid, sig, mode_name):
-        if not pgid:
+        # Never allow killpg(0, ...) or killpg(1, ...): those are not a
+        # dedicated child process group and could affect unrelated processes.
+        if pgid is None or int(pgid) <= 1:
+            self.write_terminal(
+                f"[{mode_name}] Process-group signal deferred: no valid child PGID yet."
+            )
             return False
         try:
             os.killpg(pgid, sig)
@@ -1309,12 +1318,15 @@ class RobotControlPage(PlaceholderPage):
         status_label, mode_name = self._process_info(process_attribute)
         # One final group check/signal prevents orphaned ROS nodes remaining
         # after the original ros2 launch process has already exited.
-        try:
-            os.killpg(pgid, 0)
-            self.write_terminal(f"[{mode_name}] Process group still exists after shutdown; final SIGKILL.")
-            self._signal_process_group(pgid, signal.SIGKILL, mode_name)
-        except ProcessLookupError:
-            self.write_terminal(f"[{mode_name}] Confirmed: no processes remain in group {pgid}.")
+        if pgid is not None and int(pgid) > 1:
+            try:
+                os.killpg(pgid, 0)
+                self.write_terminal(f"[{mode_name}] Process group still exists after shutdown; final SIGKILL.")
+                self._signal_process_group(pgid, signal.SIGKILL, mode_name)
+            except ProcessLookupError:
+                self.write_terminal(f"[{mode_name}] Confirmed: no processes remain in group {pgid}.")
+        else:
+            self.write_terminal(f"[{mode_name}] No valid process group remained to clean up.")
 
         process = getattr(self, process_attribute)
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:

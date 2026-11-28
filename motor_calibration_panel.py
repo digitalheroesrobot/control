@@ -127,7 +127,6 @@ class MotorCalibrationPanel(QWidget):
             self.table.setSpan(row, 0, 1, 4)
             heading = QTableWidgetItem(f"  {group}")
             heading.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            heading.setForeground(Qt.GlobalColor.cyan)
             self.table.setItem(row, 0, heading)
             row += 1
             for name in joints:

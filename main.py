@@ -913,6 +913,17 @@ class RobotControlPage(PlaceholderPage):
         self.csv_dry_button.clicked.connect(self.start_csv_dry_run)
         csv_buttons.addWidget(self.csv_dry_button, 1)
 
+        # Return the left arm to its configured home pose. This is a real
+        # motion command, so it has a separate process and confirmation.
+        self.home_button = QPushButton("BACK HOME — LEFT ARM")
+        self.home_button.setMinimumHeight(48)
+        self.home_button.setStyleSheet(
+            f"color: {COLORS['yellow']}; border: 1px solid {COLORS['yellow']};"
+            "font-size: 12px; font-weight: bold;"
+        )
+        self.home_button.clicked.connect(self.start_backhome)
+        csv_buttons.addWidget(self.home_button, 1)
+
         self.csv_execute_button = QPushButton("EXECUTE ON ROBOT")
         self.csv_execute_button.setMinimumHeight(48)
         self.csv_execute_button.setStyleSheet(
@@ -926,22 +937,11 @@ class RobotControlPage(PlaceholderPage):
         self.csv_stop_button.setMinimumHeight(48)
         self.csv_stop_button.setEnabled(False)
         self.csv_stop_button.setStyleSheet(
-            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+            f"color: {COLORS['red']}; border: 1px solid {COLORS['red']};"
             "font-size: 12px; font-weight: bold;"
         )
         self.csv_stop_button.clicked.connect(self.stop_csv_player)
         csv_buttons.addWidget(self.csv_stop_button, 1)
-
-        # Return the left arm to its configured home pose. This is a real
-        # motion command, so it has a separate process and confirmation.
-        self.home_button = QPushButton("BACK HOME — LEFT ARM")
-        self.home_button.setMinimumHeight(48)
-        self.home_button.setStyleSheet(
-            f"color: {COLORS['yellow']}; border: 1px solid {COLORS['yellow']};"
-            "font-size: 12px; font-weight: bold;"
-        )
-        self.home_button.clicked.connect(self.start_backhome)
-        csv_buttons.addWidget(self.home_button, 1)
 
         csv_panel.add_layout(csv_buttons)
         self.csv_status = QLabel("STATUS: STANDBY")

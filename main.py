@@ -1493,6 +1493,14 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("OPENARMX ROBOT CONTROL STATION")
+        # Explicitly request all standard window controls from the desktop
+        # window manager, including the maximize/restore button.
+        self.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
         self.resize(1440, 900)
         self.init_ui()
         self.start_clock()

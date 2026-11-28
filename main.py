@@ -822,6 +822,7 @@ class RobotControlPage(PlaceholderPage):
         self.real_process = None
         self.servo_process = None
         self.csv_process = None
+        self.home_process = None
         self._active_csv_mode = None
         self._process_groups = {}
         self._stopping = set()
@@ -921,10 +922,24 @@ class RobotControlPage(PlaceholderPage):
         self.csv_execute_button.clicked.connect(self.start_csv_execute)
         csv_buttons.addWidget(self.csv_execute_button, 1)
 
+        # Return the left arm to its configured home pose. This is a real
+        # motion command, so it has a separate process and confirmation.
+        self.home_button = QPushButton("BACK HOME — LEFT ARM")
+        self.home_button.setMinimumHeight(48)
+        self.home_button.setStyleSheet(
+            f"color: {COLORS['yellow']}; border: 1px solid {COLORS['yellow']};"
+            "font-size: 12px; font-weight: bold;"
+        )
+        self.home_button.clicked.connect(self.start_backhome)
+        csv_buttons.addWidget(self.home_button, 1)
+
         csv_panel.add_layout(csv_buttons)
         self.csv_status = QLabel("STATUS: STANDBY")
         self.csv_status.setObjectName("Dim")
         csv_panel.add_widget(self.csv_status)
+        self.home_status = QLabel("BACK HOME: STANDBY")
+        self.home_status.setObjectName("Dim")
+        csv_panel.add_widget(self.home_status)
         grid.addWidget(csv_panel, 1, 0, 1, 3)
 
         self.layout().insertLayout(2, grid)
@@ -1059,6 +1074,7 @@ class RobotControlPage(PlaceholderPage):
                 self.csv_status,
                 self._active_csv_mode or "CSV SERVO PLAYER"
             ),
+            "home_process": (self.home_status, "BACK HOME LEFT ARM"),
         }
         return mapping[process_attribute]
 
@@ -1074,6 +1090,8 @@ class RobotControlPage(PlaceholderPage):
                 if self._active_csv_mode == "CSV EXECUTE"
                 else self.csv_dry_button
             )
+        if process_attribute == "home_process":
+            return self.home_button
         return buttons[process_attribute]
 
     def _launch_moveit(
@@ -1172,6 +1190,8 @@ class RobotControlPage(PlaceholderPage):
             self.real_button.setText("STOP REAL ROBOT" if running else "START REAL ROBOT")
         elif process_attribute == "servo_process":
             self.servo_button.setText("STOP LEFT SERVO" if running else "START LEFT SERVO")
+        elif process_attribute == "home_process":
+            self.home_button.setText("STOP BACK HOME" if running else "BACK HOME — LEFT ARM")
         elif process_attribute == "csv_process":
             if running:
                 active_button = self._process_button("csv_process")
@@ -1345,6 +1365,48 @@ class RobotControlPage(PlaceholderPage):
         else:
             self._set_launch_button_state(process_attribute, False)
             status_label.setText("STATUS: PROCESS ERROR")
+
+    def start_backhome(self):
+        if self.home_process is not None and self.home_process.state() != QProcess.ProcessState.NotRunning:
+            self._stop_moveit("home_process")
+            return
+        if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:
+            QMessageBox.warning(
+                self, "CSV Servo Player Is Running",
+                "Stop the CSV Servo Player before sending the arm home."
+            )
+            return
+
+        script_path = (
+            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
+            / "scene" / "scripts" / "backhome.py"
+        )
+        if not script_path.is_file():
+            QMessageBox.critical(
+                self, "Backhome Script Not Found",
+                f"Cannot find program:\\n{script_path}"
+            )
+            self.home_status.setText("STATUS: PROGRAM NOT FOUND")
+            return
+
+        answer = QMessageBox.warning(
+            self,
+            "RETURN LEFT ARM TO HOME",
+            "This command will move the REAL LEFT ARM using backhome.py.\\n\\n"
+            "Command: python3 backhome.py --arm left --duration 5\\n\\n"
+            "Make sure the robot workspace is clear and it is safe to move.\\n\\n"
+            "Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self._launch_moveit(
+            None, "home_process", self.home_status, "BACK HOME LEFT ARM",
+            launch_command=f"python3 {script_path} --arm left --duration 5",
+            working_directory=script_path.parent
+        )
 
     def start_csv_dry_run(self):
         if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:

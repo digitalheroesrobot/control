@@ -19,6 +19,13 @@
 
 import json
 import os
+
+# Isolate every ROS 2 process launched by this control station.
+# Domain 77 separates this application from other ROS domains, while
+# localhost-only discovery prevents ROS 2 traffic over network interfaces.
+os.environ["ROS_DOMAIN_ID"] = "77"
+os.environ["ROS_LOCALHOST_ONLY"] = "1"
+
 import signal
 import shutil
 import subprocess

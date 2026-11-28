@@ -863,7 +863,51 @@ class RobotControlPage(PlaceholderPage):
         grid.addWidget(real_panel, 0, 1)
 
         self.layout().insertLayout(2, grid)
-        self.layout().addStretch()
+
+        # Live terminal for MoveIt launch output and runtime messages.
+        terminal_panel = HUDPanel("MOVEIT LIVE TERMINAL")
+        terminal_toolbar = QHBoxLayout()
+        terminal_toolbar.addStretch()
+        self.clear_terminal_button = QPushButton("CLEAR TERMINAL")
+        self.clear_terminal_button.setMinimumHeight(30)
+        self.clear_terminal_button.setStyleSheet(
+            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+            "font-size: 11px; padding: 3px 12px;"
+        )
+        self.clear_terminal_button.clicked.connect(self.clear_terminal)
+        terminal_toolbar.addWidget(self.clear_terminal_button)
+        terminal_panel.add_layout(terminal_toolbar)
+
+        self.terminal = QPlainTextEdit()
+        self.terminal.setReadOnly(True)
+        self.terminal.setMinimumHeight(300)
+        self.terminal.setMaximumBlockCount(5000)
+        self.terminal.setPlaceholderText(
+            "MoveIt launch output, ROS 2 messages, errors and process status will appear here."
+        )
+        terminal_panel.add_widget(self.terminal)
+        self.layout().addWidget(terminal_panel, 1)
+
+        self.write_terminal("ROBOT CONTROL PAGE READY.")
+        self.write_terminal("Waiting for SIMULATION or REAL ROBOT launch command.")
+
+    def write_terminal(self, message):
+        if not message:
+            return
+        self.terminal.appendPlainText(str(message).rstrip("\\n"))
+        scrollbar = self.terminal.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def clear_terminal(self):
+        self.terminal.clear()
+
+    def _append_process_output(self, process, mode_name):
+        data = bytes(process.readAllStandardOutput()).decode(
+            "utf-8", errors="replace"
+        )
+        if data:
+            for line in data.splitlines():
+                self.write_terminal(f"[{mode_name}] {line}")
 
     def _launch_moveit(self, script_name, process_attribute, status_label, mode_name):
         script_path = self.MOVEIT_DIR / script_name
@@ -886,8 +930,9 @@ class RobotControlPage(PlaceholderPage):
             return
 
         process = getattr(self, process_attribute)
-        if process is not None and process.poll() is None:
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
             status_label.setText(f"STATUS: {mode_name} ALREADY RUNNING")
+            self.write_terminal(f"[{mode_name}] Launch request ignored: process is already running.")
             return
 
         command = (
@@ -899,20 +944,49 @@ class RobotControlPage(PlaceholderPage):
         )
 
         try:
-            process = subprocess.Popen(
-                ["bash", "-lc", command],
-                cwd=str(self.MOVEIT_DIR),
-                start_new_session=True
+            process = QProcess(self)
+            process.setProgram("bash")
+            process.setArguments(["-lc", command])
+            process.setWorkingDirectory(str(self.MOVEIT_DIR))
+            process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+            process.readyReadStandardOutput.connect(
+                lambda p=process, m=mode_name: self._append_process_output(p, m)
+            )
+            process.finished.connect(
+                lambda exit_code, exit_status, label=status_label, m=mode_name:
+                    self._process_finished(label, m, exit_code, exit_status)
+            )
+            process.errorOccurred.connect(
+                lambda error, label=status_label, m=mode_name:
+                    self._process_error(label, m, error)
             )
             setattr(self, process_attribute, process)
-            status_label.setText(f"STATUS: LAUNCHING (PID {process.pid})")
+            self.write_terminal(f"[{mode_name}] Starting command:")
+            self.write_terminal(command)
+            process.start()
+            status_label.setText("STATUS: STARTING...")
         except Exception as exc:
             status_label.setText("STATUS: LAUNCH FAILED")
+            self.write_terminal(f"[{mode_name}] LAUNCH ERROR: {exc}")
             QMessageBox.critical(
                 self,
                 f"{mode_name} Launch Error",
                 str(exc)
             )
+
+    def _process_finished(self, status_label, mode_name, exit_code, exit_status):
+        status_label.setText(
+            f"STATUS: EXITED (CODE {exit_code})"
+            if exit_code == 0 else f"STATUS: FAILED (CODE {exit_code})"
+        )
+        self.write_terminal(
+            f"[{mode_name}] Process finished: exit_code={exit_code}, "
+            f"exit_status={exit_status}."
+        )
+
+    def _process_error(self, status_label, mode_name, error):
+        status_label.setText("STATUS: PROCESS ERROR")
+        self.write_terminal(f"[{mode_name}] PROCESS ERROR: {error}.")
 
     def start_simulation(self):
         self._launch_moveit(

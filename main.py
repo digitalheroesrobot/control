@@ -1327,7 +1327,7 @@ class RobotControlPage(PlaceholderPage):
         if process_attribute == "csv_process":
             self._active_csv_mode = None
         button = self._process_button(process_attribute)
-        button.setEnabled(True)
+        button.setEnabled(process_attribute != "csv_process")
         status_label.setText("STATUS: STOPPED — PROCESS GROUP CLEANED")
         self.write_terminal(f"[{mode_name}] Shutdown sequence complete.")
 

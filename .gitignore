@@ -1,1 +1,3 @@
 .venv_ros/
+__pycache__/
+*.pyc

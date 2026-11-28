@@ -802,30 +802,145 @@ exit 0
 
 class RobotControlPage(PlaceholderPage):
 
+    MOVEIT_DIR = Path.home() / "openarmx_ws" / "src" / "openarmx_ros2" / "openarmx_bimanual_moveit_config"
+
     def __init__(self):
         super().__init__(
             "ROBOT CONTROL",
-            "SIMULATION / REAL ROBOT / MOVEIT 2 / TRAJECTORY CONTROL"
+            "BIMANUAL MOVEIT 2  /  SIMULATION OR REAL ROBOT"
         )
 
+        self.sim_process = None
+        self.real_process = None
+
         grid = QGridLayout()
-        modes = [
-            ("SIMULATION", COLORS["cyan"]),
-            ("REAL ROBOT", COLORS["orange"]),
-        ]
+        grid.setSpacing(12)
 
-        for i, (name, color) in enumerate(modes):
-            panel = HUDPanel(name)
-            button = QPushButton(f"START {name}")
-            button.setMinimumHeight(45)
-            button.setStyleSheet(
-                f"color: {color}; border: 1px solid {color};"
+        # Simulation launch
+        sim_panel = HUDPanel("SIMULATION ENVIRONMENT")
+        sim_description = QLabel(
+            "Launch the bimanual MoveIt 2 simulation without connecting to real motors."
+        )
+        sim_description.setObjectName("Dim")
+        sim_description.setWordWrap(True)
+        sim_panel.add_widget(sim_description)
+
+        self.sim_button = QPushButton("START SIMULATION")
+        self.sim_button.setMinimumHeight(56)
+        self.sim_button.setStyleSheet(
+            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
+            "font-size: 13px;"
+        )
+        self.sim_button.clicked.connect(self.start_simulation)
+        sim_panel.add_widget(self.sim_button)
+
+        self.sim_status = QLabel("STATUS: STANDBY")
+        self.sim_status.setObjectName("Dim")
+        sim_panel.add_widget(self.sim_status)
+        grid.addWidget(sim_panel, 0, 0)
+
+        # Real robot launch
+        real_panel = HUDPanel("REAL ROBOT ENVIRONMENT")
+        real_description = QLabel(
+            "Launch bimanual MoveIt 2 with the CAN 2.0 hardware interface."
+        )
+        real_description.setObjectName("Dim")
+        real_description.setWordWrap(True)
+        real_panel.add_widget(real_description)
+
+        self.real_button = QPushButton("START REAL ROBOT")
+        self.real_button.setMinimumHeight(56)
+        self.real_button.setStyleSheet(
+            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+            "font-size: 13px;"
+        )
+        self.real_button.clicked.connect(self.start_real_robot)
+        real_panel.add_widget(self.real_button)
+
+        self.real_status = QLabel("STATUS: STANDBY")
+        self.real_status.setObjectName("Dim")
+        real_panel.add_widget(self.real_status)
+        grid.addWidget(real_panel, 0, 1)
+
+        self.layout().insertLayout(2, grid)
+        self.layout().addStretch()
+
+    def _launch_moveit(self, script_name, process_attribute, status_label, mode_name):
+        script_path = self.MOVEIT_DIR / script_name
+        if not self.MOVEIT_DIR.is_dir():
+            QMessageBox.critical(
+                self,
+                "MoveIt Directory Not Found",
+                f"Cannot find directory:\\n{self.MOVEIT_DIR}"
             )
-            panel.add_widget(button)
-            panel.add_widget(QLabel("LAUNCH NOT CONNECTED"))
-            grid.addWidget(panel, 0, i)
+            status_label.setText("STATUS: DIRECTORY NOT FOUND")
+            return
 
-        self.layout().addLayout(grid)
+        if not script_path.is_file():
+            QMessageBox.critical(
+                self,
+                "Launch Script Not Found",
+                f"Cannot find launch script:\\n{script_path}"
+            )
+            status_label.setText("STATUS: SCRIPT NOT FOUND")
+            return
+
+        process = getattr(self, process_attribute)
+        if process is not None and process.poll() is None:
+            status_label.setText(f"STATUS: {mode_name} ALREADY RUNNING")
+            return
+
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {self.MOVEIT_DIR} && "
+            "unset GTK_PATH && "
+            f"bash {script_path}"
+        )
+
+        try:
+            process = subprocess.Popen(
+                ["bash", "-lc", command],
+                cwd=str(self.MOVEIT_DIR),
+                start_new_session=True
+            )
+            setattr(self, process_attribute, process)
+            status_label.setText(f"STATUS: LAUNCHING (PID {process.pid})")
+        except Exception as exc:
+            status_label.setText("STATUS: LAUNCH FAILED")
+            QMessageBox.critical(
+                self,
+                f"{mode_name} Launch Error",
+                str(exc)
+            )
+
+    def start_simulation(self):
+        self._launch_moveit(
+            "run_bimanual_moveit_sim.sh",
+            "sim_process",
+            self.sim_status,
+            "SIMULATION"
+        )
+
+    def start_real_robot(self):
+        answer = QMessageBox.warning(
+            self,
+            "REAL ROBOT START",
+            "This will start MoveIt 2 with the real robot CAN hardware interface.\\n\\n"
+            "Make sure the robot area is clear and both CAN interfaces are correctly connected.\\n\\n"
+            "Do you want to continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self._launch_moveit(
+            "run_bimanual_moveit_with_can2.0.sh",
+            "real_process",
+            self.real_status,
+            "REAL ROBOT"
+        )
 
 
 # ============================================================

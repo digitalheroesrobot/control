@@ -291,6 +291,10 @@ class DevicePage(QWidget):
         action_panel.add_widget(self.connection_message)
         main.addWidget(action_panel)
 
+        # Buffer early messages because the motor panel starts its ROS node
+        # during construction, before the terminal widget is created.
+        self._pending_terminal_messages = []
+
         # Motor inspection panel is placed directly below CAN connection.
         self.motor_panel = MotorCalibrationPanel(COLORS, log_callback=self.write_terminal)
         main.addWidget(self.motor_panel)
@@ -306,6 +310,11 @@ class DevicePage(QWidget):
         terminal_panel.add_widget(self.terminal)
         main.addWidget(terminal_panel, 1)
 
+        # Flush messages emitted while MotorCalibrationPanel was initializing.
+        for pending_message in self._pending_terminal_messages:
+            self.terminal.appendPlainText(pending_message)
+        self._pending_terminal_messages.clear()
+
         self.write_terminal("DEVICE CONNECTION PAGE READY.")
         self.write_terminal("LED: GREEN = both PEAK USB adapters detected; BLUE = CAN interface configured and UP.")
         self.write_terminal("NOTE: BLUE confirms Linux CAN link state, not verified motor/bus communication.")
@@ -320,7 +329,11 @@ class DevicePage(QWidget):
     def write_terminal(self, message):
         timestamp = datetime.now().strftime("%H:%M:%S")
         line = f"[{timestamp}] {message}"
-        self.terminal.appendPlainText(line)
+        terminal = getattr(self, "terminal", None)
+        if terminal is None:
+            self._pending_terminal_messages.append(line)
+        else:
+            terminal.appendPlainText(line)
         self.log_callback(message)
 
     @staticmethod

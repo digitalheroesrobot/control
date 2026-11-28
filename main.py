@@ -814,11 +814,12 @@ class RobotControlPage(PlaceholderPage):
         self.sim_process = None
         self.real_process = None
         self.servo_process = None
+        self._process_groups = {}
+        self._stopping = set()
 
         grid = QGridLayout()
         grid.setSpacing(12)
 
-        # Simulation launch
         sim_panel = HUDPanel("SIMULATION ENVIRONMENT")
         sim_description = QLabel(
             "Launch the bimanual MoveIt 2 simulation without connecting to real motors."
@@ -835,13 +836,11 @@ class RobotControlPage(PlaceholderPage):
         )
         self.sim_button.clicked.connect(self.start_simulation)
         sim_panel.add_widget(self.sim_button)
-
         self.sim_status = QLabel("STATUS: STANDBY")
         self.sim_status.setObjectName("Dim")
         sim_panel.add_widget(self.sim_status)
         grid.addWidget(sim_panel, 0, 0)
 
-        # Real robot launch
         real_panel = HUDPanel("REAL ROBOT ENVIRONMENT")
         real_description = QLabel(
             "Launch bimanual MoveIt 2 with the CAN 2.0 hardware interface."
@@ -858,13 +857,11 @@ class RobotControlPage(PlaceholderPage):
         )
         self.real_button.clicked.connect(self.start_real_robot)
         real_panel.add_widget(self.real_button)
-
         self.real_status = QLabel("STATUS: STANDBY")
         self.real_status.setObjectName("Dim")
         real_panel.add_widget(self.real_status)
         grid.addWidget(real_panel, 0, 1)
 
-        # Left-arm Servo launch (ROS 2 launch file, not a shell script).
         servo_panel = HUDPanel("LEFT ARM SERVO")
         servo_description = QLabel(
             "Launch the left-arm MoveIt Servo interface using left_servo.launch.py."
@@ -881,7 +878,6 @@ class RobotControlPage(PlaceholderPage):
         )
         self.servo_button.clicked.connect(self.start_left_servo)
         servo_panel.add_widget(self.servo_button)
-
         self.servo_status = QLabel("STATUS: STANDBY")
         self.servo_status.setObjectName("Dim")
         servo_panel.add_widget(self.servo_status)
@@ -889,7 +885,6 @@ class RobotControlPage(PlaceholderPage):
 
         self.layout().insertLayout(2, grid)
 
-        # Live terminal for MoveIt launch output and runtime messages.
         terminal_panel = HUDPanel("MOVEIT LIVE TERMINAL")
         terminal_toolbar = QHBoxLayout()
         terminal_toolbar.addStretch()
@@ -914,105 +909,104 @@ class RobotControlPage(PlaceholderPage):
         self.layout().addWidget(terminal_panel, 1)
 
         self.write_terminal("ROBOT CONTROL PAGE READY.")
-        self.write_terminal("Waiting for SIMULATION or REAL ROBOT launch command.")
+        self.write_terminal("Waiting for SIMULATION, REAL ROBOT or LEFT SERVO launch command.")
 
     def write_terminal(self, message):
-        if not message:
-            return
-        self.terminal.appendPlainText(str(message).rstrip("\\n"))
-        scrollbar = self.terminal.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        if message:
+            self.terminal.appendPlainText(str(message).rstrip("\\n"))
+            scrollbar = self.terminal.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
 
     def clear_terminal(self):
         self.terminal.clear()
 
     def _append_process_output(self, process, mode_name):
-        data = bytes(process.readAllStandardOutput()).decode(
-            "utf-8", errors="replace"
-        )
+        data = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
         if data:
             for line in data.splitlines():
                 self.write_terminal(f"[{mode_name}] {line}")
+
+    def _process_info(self, process_attribute):
+        mapping = {
+            "sim_process": (self.sim_status, "SIMULATION"),
+            "real_process": (self.real_status, "REAL ROBOT"),
+            "servo_process": (self.servo_status, "LEFT SERVO"),
+        }
+        return mapping[process_attribute]
 
     def _launch_moveit(
         self, script_name, process_attribute, status_label, mode_name,
         launch_command=None, working_directory=None
     ):
         launch_dir = Path(working_directory).expanduser() if working_directory else self.MOVEIT_DIR
-        script_path = (self.MOVEIT_DIR / script_name) if script_name else None
-        if script_name and not self.MOVEIT_DIR.is_dir():
-            QMessageBox.critical(
-                self,
-                "MoveIt Directory Not Found",
-                f"Cannot find directory:\\n{self.MOVEIT_DIR}"
-            )
-            status_label.setText("STATUS: DIRECTORY NOT FOUND")
-            return
 
-        if not script_path.is_file():
-            QMessageBox.critical(
-                self,
-                "Launch Script Not Found",
-                f"Cannot find launch script:\\n{script_path}"
-            )
-            status_label.setText("STATUS: SCRIPT NOT FOUND")
-            return
+        if launch_command:
+            if not launch_dir.is_dir():
+                QMessageBox.critical(
+                    self, "Launch Directory Not Found",
+                    f"Cannot find directory:\\n{launch_dir}"
+                )
+                status_label.setText("STATUS: DIRECTORY NOT FOUND")
+                return
+            command_body = launch_command
+        else:
+            script_path = self.MOVEIT_DIR / script_name
+            if not self.MOVEIT_DIR.is_dir():
+                QMessageBox.critical(
+                    self, "MoveIt Directory Not Found",
+                    f"Cannot find directory:\\n{self.MOVEIT_DIR}"
+                )
+                status_label.setText("STATUS: DIRECTORY NOT FOUND")
+                return
+            if not script_path.is_file():
+                QMessageBox.critical(
+                    self, "Launch Script Not Found",
+                    f"Cannot find launch script:\\n{script_path}"
+                )
+                status_label.setText("STATUS: SCRIPT NOT FOUND")
+                return
+            launch_dir = self.MOVEIT_DIR
+            command_body = f"bash {script_path}"
 
         process = getattr(self, process_attribute)
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            self._stop_moveit(process, process_attribute, status_label, mode_name)
+            self._stop_moveit(process_attribute)
+            return
+        if process_attribute in self._stopping:
+            self.write_terminal(f"[{mode_name}] Previous session is still shutting down; wait before restarting.")
             return
 
-        if launch_command:
-            command = (
-                "source /opt/ros/humble/setup.bash && "
-                "source ~/openarmx_ws/install/setup.bash && "
-                f"cd {launch_dir} && "
-                "unset GTK_PATH && "
-                f"{launch_command}"
-            )
-        else:
-            command = (
-                "source /opt/ros/humble/setup.bash && "
-                "source ~/openarmx_ws/install/setup.bash && "
-                f"cd {self.MOVEIT_DIR} && "
-                "unset GTK_PATH && "
-                f"bash {script_path}"
-            )
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"cd {launch_dir} && "
+            "unset GTK_PATH && "
+            f"exec {command_body}"
+        )
 
-        try:
-            process = QProcess(self)
-            # Start a dedicated process group so the second button press can
-            # stop the shell script and all ROS/MoveIt child processes together.
-            process.setProgram("setsid")
-            process.setArguments(["bash", "-lc", command])
-            process.setWorkingDirectory(str(launch_dir if launch_command else self.MOVEIT_DIR))
-            process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-            process.readyReadStandardOutput.connect(
-                lambda p=process, m=mode_name: self._append_process_output(p, m)
-            )
-            process.finished.connect(
-                lambda exit_code, exit_status, label=status_label, m=mode_name:
-                    self._process_finished(label, m, exit_code, exit_status)
-            )
-            process.errorOccurred.connect(
-                lambda error, label=status_label, m=mode_name:
-                    self._process_error(label, m, error)
-            )
-            setattr(self, process_attribute, process)
-            self.write_terminal(f"[{mode_name}] Starting command:")
-            self.write_terminal(command)
-            process.start()
-            self._set_launch_button_state(process_attribute, True)
-            status_label.setText("STATUS: STARTING...")
-        except Exception as exc:
-            status_label.setText("STATUS: LAUNCH FAILED")
-            self.write_terminal(f"[{mode_name}] LAUNCH ERROR: {exc}")
-            QMessageBox.critical(
-                self,
-                f"{mode_name} Launch Error",
-                str(exc)
-            )
+        process = QProcess(self)
+        process.setProgram("setsid")
+        process.setArguments(["bash", "-lc", command])
+        process.setWorkingDirectory(str(launch_dir))
+        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.readyReadStandardOutput.connect(
+            lambda p=process, m=mode_name: self._append_process_output(p, m)
+        )
+        process.finished.connect(
+            lambda exit_code, exit_status, attr=process_attribute:
+                self._process_finished(attr, exit_code, exit_status)
+        )
+        process.errorOccurred.connect(
+            lambda error, attr=process_attribute:
+                self._process_error(attr, error)
+        )
+
+        setattr(self, process_attribute, process)
+        self.write_terminal(f"[{mode_name}] Starting in dedicated process group:")
+        self.write_terminal(command)
+        process.start()
+        self._set_launch_button_state(process_attribute, True)
+        status_label.setText("STATUS: STARTING...")
 
     def _set_launch_button_state(self, process_attribute, running):
         if process_attribute == "sim_process":
@@ -1022,87 +1016,192 @@ class RobotControlPage(PlaceholderPage):
         elif process_attribute == "servo_process":
             self.servo_button.setText("STOP LEFT SERVO" if running else "START LEFT SERVO")
 
-    def _stop_moveit(self, process, process_attribute, status_label, mode_name):
-        if process.state() == QProcess.ProcessState.NotRunning:
+    def _signal_process_group(self, pgid, sig, mode_name):
+        if not pgid:
+            return False
+        try:
+            os.killpg(pgid, sig)
+            self.write_terminal(f"[{mode_name}] Sent {sig.name} to process group {pgid}.")
+            return True
+        except ProcessLookupError:
+            self.write_terminal(f"[{mode_name}] Process group {pgid} is fully terminated.")
+            return False
+        except PermissionError as exc:
+            self.write_terminal(f"[{mode_name}] Permission error signalling process group {pgid}: {exc}")
+            return False
+        except OSError as exc:
+            self.write_terminal(f"[{mode_name}] Process-group signal error: {exc}")
+            return False
+
+    def _stop_moveit(self, process_attribute):
+        status_label, mode_name = self._process_info(process_attribute)
+        process = getattr(self, process_attribute)
+        pgid = self._process_groups.get(process_attribute)
+
+        if process is None and not pgid:
             self._set_launch_button_state(process_attribute, False)
             return
+        if process_attribute in self._stopping:
+            return
 
-        pid = int(process.processId())
-        self.write_terminal(f"[{mode_name}] STOP requested. Sending SIGINT to process group {pid}.")
-        status_label.setText("STATUS: STOPPING...")
-        try:
-            os.killpg(pid, signal.SIGINT)
-        except ProcessLookupError:
-            self.write_terminal(f"[{mode_name}] Process group {pid} already exited.")
-        except Exception as exc:
-            self.write_terminal(f"[{mode_name}] Could not send SIGINT: {exc}")
-            try:
-                process.terminate()
-            except Exception:
-                pass
+        if not pgid and process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            pgid = int(process.processId())
+            self._process_groups[process_attribute] = pgid
 
-        # If ROS/MoveIt does not shut down cleanly, force-stop the process group.
+        self._stopping.add(process_attribute)
+        self._set_launch_button_state(process_attribute, True)
+        button = {
+            "sim_process": self.sim_button,
+            "real_process": self.real_button,
+            "servo_process": self.servo_button,
+        }[process_attribute]
+        button.setText("STOPPING...")
+        button.setEnabled(False)
+        status_label.setText("STATUS: SHUTTING DOWN ROS 2 NODES...")
+        self.write_terminal(f"[{mode_name}] Shutdown sequence started for process group {pgid}.")
+
+        # SIGINT is ROS 2's normal shutdown request. Escalate only if nodes remain.
+        self._signal_process_group(pgid, signal.SIGINT, mode_name)
         QTimer.singleShot(
             8000,
-            lambda p=process, pid_value=pid, label=status_label, m=mode_name:
-                self._force_stop_moveit(p, pid_value, label, m)
+            lambda attr=process_attribute, group=pgid:
+                self._escalate_shutdown(attr, group, signal.SIGTERM, 3000)
         )
 
-    def _force_stop_moveit(self, process, pid, status_label, mode_name):
-        if process.state() == QProcess.ProcessState.NotRunning:
-            return
-        self.write_terminal(
-            f"[{mode_name}] Graceful shutdown timed out; sending SIGKILL to process group {pid}."
-        )
+    def _escalate_shutdown(self, process_attribute, pgid, sig, next_delay):
+        status_label, mode_name = self._process_info(process_attribute)
+        if sig == signal.SIGTERM:
+            self.write_terminal(f"[{mode_name}] ROS graceful shutdown timeout; escalating to SIGTERM.")
+        else:
+            self.write_terminal(f"[{mode_name}] Remaining processes did not exit; escalating to SIGKILL.")
+
+        alive = self._signal_process_group(pgid, sig, mode_name)
+        if sig == signal.SIGTERM:
+            QTimer.singleShot(
+                next_delay,
+                lambda attr=process_attribute, group=pgid:
+                    self._escalate_shutdown(attr, group, signal.SIGKILL, 0)
+            )
+        else:
+            self._finalize_shutdown(process_attribute, pgid)
+
+    def _finalize_shutdown(self, process_attribute, pgid):
+        status_label, mode_name = self._process_info(process_attribute)
+        # One final group check/signal prevents orphaned ROS nodes remaining
+        # after the original ros2 launch process has already exited.
         try:
-            os.killpg(pid, signal.SIGKILL)
+            os.killpg(pgid, 0)
+            self.write_terminal(f"[{mode_name}] Process group still exists after shutdown; final SIGKILL.")
+            self._signal_process_group(pgid, signal.SIGKILL, mode_name)
         except ProcessLookupError:
-            pass
-        except Exception as exc:
-            self.write_terminal(f"[{mode_name}] Force-stop error: {exc}")
+            self.write_terminal(f"[{mode_name}] Confirmed: no processes remain in group {pgid}.")
+
+        process = getattr(self, process_attribute)
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
             process.kill()
+            process.waitForFinished(1500)
 
-    def _process_finished(self, status_label, mode_name, exit_code, exit_status):
-        process_attribute = {
-            "SIMULATION": "sim_process",
-            "REAL ROBOT": "real_process",
-            "LEFT SERVO": "servo_process",
-        }[mode_name]
+        self._process_groups.pop(process_attribute, None)
+        self._stopping.discard(process_attribute)
         self._set_launch_button_state(process_attribute, False)
-        status_label.setText(
-            f"STATUS: EXITED (CODE {exit_code})"
-            if exit_code == 0 else f"STATUS: STOPPED / EXITED (CODE {exit_code})"
-        )
+        button = {
+            "sim_process": self.sim_button,
+            "real_process": self.real_button,
+            "servo_process": self.servo_button,
+        }[process_attribute]
+        button.setEnabled(True)
+        status_label.setText("STATUS: STOPPED — PROCESS GROUP CLEANED")
+        self.write_terminal(f"[{mode_name}] Shutdown sequence complete.")
+
+    def _process_finished(self, process_attribute, exit_code, exit_status):
+        status_label, mode_name = self._process_info(process_attribute)
+        process = getattr(self, process_attribute)
+        pgid = self._process_groups.get(process_attribute)
+        if pgid is None and process is not None:
+            pgid = int(process.processId() or 0)
+            if pgid:
+                self._process_groups[process_attribute] = pgid
+
         self.write_terminal(
-            f"[{mode_name}] Process finished: exit_code={exit_code}, "
-            f"exit_status={exit_status}."
+            f"[{mode_name}] Launcher exited: code={exit_code}, status={exit_status}."
         )
 
-    def _process_error(self, status_label, mode_name, error):
-        process_attribute = "sim_process" if mode_name == "SIMULATION" else "real_process"
-        self._set_launch_button_state(process_attribute, False)
-        status_label.setText("STATUS: PROCESS ERROR")
+        if process_attribute in self._stopping:
+            status_label.setText("STATUS: CLEANING UP REMAINING PROCESSES...")
+            return
+
+        # A launcher can exit while a child ROS node remains. Clean the
+        # dedicated process group rather than assuming the parent exit is enough.
+        if pgid:
+            self._stopping.add(process_attribute)
+            button = {
+                "sim_process": self.sim_button,
+                "real_process": self.real_button,
+                "servo_process": self.servo_button,
+            }[process_attribute]
+            button.setText("CLEANING...")
+            button.setEnabled(False)
+            status_label.setText("STATUS: CHECKING CHILD PROCESSES...")
+            QTimer.singleShot(
+                500,
+                lambda attr=process_attribute, group=pgid:
+                    self._cleanup_after_natural_exit(attr, group)
+            )
+        else:
+            self._set_launch_button_state(process_attribute, False)
+            status_label.setText(f"STATUS: EXITED (CODE {exit_code})")
+
+    def _cleanup_after_natural_exit(self, process_attribute, pgid):
+        status_label, mode_name = self._process_info(process_attribute)
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            self._finalize_shutdown(process_attribute, pgid)
+            return
+        self.write_terminal(f"[{mode_name}] Launcher exited but child processes remain; terminating the group.")
+        self._signal_process_group(pgid, signal.SIGTERM, mode_name)
+        QTimer.singleShot(
+            2000,
+            lambda attr=process_attribute, group=pgid:
+                self._finalize_shutdown(attr, group)
+        )
+
+    def _process_error(self, process_attribute, error):
+        status_label, mode_name = self._process_info(process_attribute)
         self.write_terminal(f"[{mode_name}] PROCESS ERROR: {error}.")
+        process = getattr(self, process_attribute)
+        pgid = int(process.processId() or 0) if process is not None else 0
+        if pgid:
+            self._process_groups[process_attribute] = pgid
+            self._stopping.add(process_attribute)
+            self._signal_process_group(pgid, signal.SIGTERM, mode_name)
+            QTimer.singleShot(
+                1500,
+                lambda attr=process_attribute, group=pgid:
+                    self._finalize_shutdown(attr, group)
+            )
+        else:
+            self._set_launch_button_state(process_attribute, False)
+            status_label.setText("STATUS: PROCESS ERROR")
 
     def start_simulation(self):
         self._launch_moveit(
-            "run_bimanual_moveit_sim.sh",
-            "sim_process",
-            self.sim_status,
-            "SIMULATION"
+            "run_bimanual_moveit_sim.sh", "sim_process",
+            self.sim_status, "SIMULATION"
         )
 
     def start_left_servo(self):
         self._launch_moveit(
-            None,
-            "servo_process",
-            self.servo_status,
-            "LEFT SERVO",
+            None, "servo_process", self.servo_status, "LEFT SERVO",
             launch_command="ros2 launch openarmx_bimanual_moveit_config left_servo.launch.py",
-            working_directory=Path.home() / "openarmx_ws",
+            working_directory=Path.home() / "openarmx_ws"
         )
 
     def start_real_robot(self):
+        if self.real_process is not None and self.real_process.state() != QProcess.ProcessState.NotRunning:
+            self._stop_moveit("real_process")
+            return
+
         answer = QMessageBox.warning(
             self,
             "REAL ROBOT START",
@@ -1116,10 +1215,8 @@ class RobotControlPage(PlaceholderPage):
             return
 
         self._launch_moveit(
-            "run_bimanual_moveit_with_can2.0.sh",
-            "real_process",
-            self.real_status,
-            "REAL ROBOT"
+            "run_bimanual_moveit_with_can2.0.sh", "real_process",
+            self.real_status, "REAL ROBOT"
         )
 
 

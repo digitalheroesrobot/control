@@ -885,46 +885,116 @@ class RobotControlPage(PlaceholderPage):
 
         self.layout().insertLayout(2, grid)
 
-        terminal_panel = HUDPanel("MOVEIT LIVE TERMINAL")
-        terminal_toolbar = QHBoxLayout()
-        terminal_toolbar.addStretch()
-        self.clear_terminal_button = QPushButton("CLEAR TERMINAL")
-        self.clear_terminal_button.setMinimumHeight(30)
-        self.clear_terminal_button.setStyleSheet(
-            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
-            "font-size: 11px; padding: 3px 12px;"
-        )
-        self.clear_terminal_button.clicked.connect(self.clear_terminal)
-        terminal_toolbar.addWidget(self.clear_terminal_button)
-        terminal_panel.add_layout(terminal_toolbar)
+        # Terminal layout: SIMULATION + REAL ROBOT share the left 60%;
+        # LEFT ARM SERVO occupies the right 40%.
+        terminal_columns = QHBoxLayout()
+        terminal_columns.setSpacing(12)
 
-        self.terminal = QPlainTextEdit()
-        self.terminal.setReadOnly(True)
-        self.terminal.setMinimumHeight(300)
-        self.terminal.setMaximumBlockCount(5000)
-        self.terminal.setPlaceholderText(
-            "MoveIt launch output, ROS 2 messages, errors and process status will appear here."
+        left_terminal_column = QVBoxLayout()
+        left_terminal_column.setSpacing(10)
+
+        self.sim_terminal = self._create_mode_terminal(
+            "SIMULATION ENV", "Simulation ROS 2 output will appear here.",
+            self.clear_sim_terminal
         )
-        terminal_panel.add_widget(self.terminal)
-        self.layout().addWidget(terminal_panel, 1)
+        left_terminal_column.addWidget(self.sim_terminal["panel"], 1)
+
+        self.real_terminal = self._create_mode_terminal(
+            "REAL ROBOT ENV", "Real robot / CAN / MoveIt output will appear here.",
+            self.clear_real_terminal
+        )
+        left_terminal_column.addWidget(self.real_terminal["panel"], 1)
+
+        terminal_columns.addLayout(left_terminal_column, 3)
+
+        self.servo_terminal = self._create_mode_terminal(
+            "LEFT ARM SERVO", "Left-arm Servo ROS 2 output will appear here.",
+            self.clear_servo_terminal
+        )
+        terminal_columns.addWidget(self.servo_terminal["panel"], 2)
+
+        self.layout().addLayout(terminal_columns, 1)
 
         self.write_terminal("ROBOT CONTROL PAGE READY.")
-        self.write_terminal("Waiting for SIMULATION, REAL ROBOT or LEFT SERVO launch command.")
+        self.write_terminal("SIMULATION and REAL ROBOT logs are separated on the left; LEFT SERVO logs are on the right.")
 
-    def write_terminal(self, message):
-        if message:
-            self.terminal.appendPlainText(str(message).rstrip("\\n"))
-            scrollbar = self.terminal.verticalScrollBar()
+    def _create_mode_terminal(self, title, placeholder, clear_callback):
+        panel = HUDPanel(title)
+        toolbar = QHBoxLayout()
+        toolbar.addStretch()
+        clear_button = QPushButton("CLEAR")
+        clear_button.setMinimumHeight(26)
+        clear_button.setStyleSheet(
+            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+            "font-size: 10px; padding: 2px 10px;"
+        )
+        clear_button.clicked.connect(clear_callback)
+        toolbar.addWidget(clear_button)
+        panel.add_layout(toolbar)
+
+        output = QPlainTextEdit()
+        output.setReadOnly(True)
+        output.setMinimumHeight(150)
+        output.setMaximumBlockCount(5000)
+        output.setPlaceholderText(placeholder)
+        panel.add_widget(output)
+        return {"panel": panel, "output": output}
+
+    def _terminal_for_mode(self, mode_name):
+        if mode_name == "SIMULATION":
+            return self.sim_terminal["output"]
+        if mode_name == "REAL ROBOT":
+            return self.real_terminal["output"]
+        if mode_name == "LEFT SERVO":
+            return self.servo_terminal["output"]
+        return None
+
+    def write_terminal(self, message, mode_name=None):
+        if not message:
+            return
+
+        # Infer the destination from the standard process log prefix.
+        if mode_name is None:
+            text = str(message)
+            if text.startswith("[SIMULATION]"):
+                mode_name = "SIMULATION"
+            elif text.startswith("[REAL ROBOT]"):
+                mode_name = "REAL ROBOT"
+            elif text.startswith("[LEFT SERVO]"):
+                mode_name = "LEFT SERVO"
+
+        outputs = []
+        if mode_name is None:
+            # General station messages are mirrored to all three views.
+            outputs = [
+                self.sim_terminal["output"],
+                self.real_terminal["output"],
+                self.servo_terminal["output"],
+            ]
+        else:
+            target = self._terminal_for_mode(mode_name)
+            if target is not None:
+                outputs = [target]
+
+        for output in outputs:
+            output.appendPlainText(str(message).rstrip("\\n"))
+            scrollbar = output.verticalScrollBar()
             scrollbar.setValue(scrollbar.maximum())
 
-    def clear_terminal(self):
-        self.terminal.clear()
+    def clear_sim_terminal(self):
+        self.sim_terminal["output"].clear()
+
+    def clear_real_terminal(self):
+        self.real_terminal["output"].clear()
+
+    def clear_servo_terminal(self):
+        self.servo_terminal["output"].clear()
 
     def _append_process_output(self, process, mode_name):
         data = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
         if data:
             for line in data.splitlines():
-                self.write_terminal(f"[{mode_name}] {line}")
+                self.write_terminal(f"[{mode_name}] {line}", mode_name)
 
     def _record_process_group(self, process_attribute, process):
         pid = int(process.processId() or 0)
@@ -1025,7 +1095,7 @@ class RobotControlPage(PlaceholderPage):
 
         setattr(self, process_attribute, process)
         self.write_terminal(f"[{mode_name}] Starting in dedicated process group:")
-        self.write_terminal(command)
+        self.write_terminal(command, mode_name)
         process.start()
         self._set_launch_button_state(process_attribute, True)
         status_label.setText("STATUS: STARTING...")

@@ -814,6 +814,8 @@ class RobotControlPage(PlaceholderPage):
         self.sim_process = None
         self.real_process = None
         self.servo_process = None
+        self.csv_process = None
+        self._active_csv_mode = None
         self._process_groups = {}
         self._stopping = set()
 
@@ -883,6 +885,41 @@ class RobotControlPage(PlaceholderPage):
         servo_panel.add_widget(self.servo_status)
         grid.addWidget(servo_panel, 0, 2)
 
+        csv_panel = HUDPanel("CSV SERVO PLAYER")
+        csv_description = QLabel(
+            "Run openarmx_csv_servo_player.py in preview mode or send its trajectory to the real robot."
+        )
+        csv_description.setObjectName("Dim")
+        csv_description.setWordWrap(True)
+        csv_panel.add_widget(csv_description)
+
+        csv_buttons = QHBoxLayout()
+        csv_buttons.setSpacing(10)
+
+        self.csv_dry_button = QPushButton("START DRY RUN")
+        self.csv_dry_button.setMinimumHeight(48)
+        self.csv_dry_button.setStyleSheet(
+            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
+            "font-size: 12px; font-weight: bold;"
+        )
+        self.csv_dry_button.clicked.connect(self.start_csv_dry_run)
+        csv_buttons.addWidget(self.csv_dry_button, 1)
+
+        self.csv_execute_button = QPushButton("EXECUTE ON ROBOT")
+        self.csv_execute_button.setMinimumHeight(48)
+        self.csv_execute_button.setStyleSheet(
+            f"color: {COLORS['red']}; border: 1px solid {COLORS['red']};"
+            "font-size: 12px; font-weight: bold;"
+        )
+        self.csv_execute_button.clicked.connect(self.start_csv_execute)
+        csv_buttons.addWidget(self.csv_execute_button, 1)
+
+        csv_panel.add_layout(csv_buttons)
+        self.csv_status = QLabel("STATUS: STANDBY")
+        self.csv_status.setObjectName("Dim")
+        csv_panel.add_widget(self.csv_status)
+        grid.addWidget(csv_panel, 1, 0, 1, 3)
+
         self.layout().insertLayout(2, grid)
 
         # One shared terminal for SIMULATION and REAL ROBOT on the left (60%),
@@ -932,7 +969,7 @@ class RobotControlPage(PlaceholderPage):
         return {"panel": panel, "output": output}
 
     def _terminal_for_mode(self, mode_name):
-        if mode_name in ("SIMULATION", "REAL ROBOT"):
+        if mode_name in ("SIMULATION", "REAL ROBOT", "CSV DRY RUN", "CSV EXECUTE"):
             return self.environment_terminal["output"]
         if mode_name == "LEFT SERVO":
             return self.servo_terminal["output"]
@@ -990,8 +1027,26 @@ class RobotControlPage(PlaceholderPage):
             "sim_process": (self.sim_status, "SIMULATION"),
             "real_process": (self.real_status, "REAL ROBOT"),
             "servo_process": (self.servo_status, "LEFT SERVO"),
+            "csv_process": (
+                self.csv_status,
+                self._active_csv_mode or "CSV SERVO PLAYER"
+            ),
         }
         return mapping[process_attribute]
+
+    def _process_button(self, process_attribute):
+        buttons = {
+            "sim_process": self.sim_button,
+            "real_process": self.real_button,
+            "servo_process": self.servo_button,
+        }
+        if process_attribute == "csv_process":
+            return (
+                self.csv_execute_button
+                if self._active_csv_mode == "CSV EXECUTE"
+                else self.csv_dry_button
+            )
+        return buttons[process_attribute]
 
     def _launch_moveit(
         self, script_name, process_attribute, status_label, mode_name,
@@ -1089,6 +1144,21 @@ class RobotControlPage(PlaceholderPage):
             self.real_button.setText("STOP REAL ROBOT" if running else "START REAL ROBOT")
         elif process_attribute == "servo_process":
             self.servo_button.setText("STOP LEFT SERVO" if running else "START LEFT SERVO")
+        elif process_attribute == "csv_process":
+            if running:
+                active_button = self._process_button("csv_process")
+                inactive_button = (
+                    self.csv_dry_button
+                    if active_button is self.csv_execute_button
+                    else self.csv_execute_button
+                )
+                active_button.setText("STOP CSV PLAYER")
+                inactive_button.setEnabled(False)
+            else:
+                self.csv_dry_button.setText("START DRY RUN")
+                self.csv_execute_button.setText("EXECUTE ON ROBOT")
+                self.csv_dry_button.setEnabled(True)
+                self.csv_execute_button.setEnabled(True)
 
     def _signal_process_group(self, pgid, sig, mode_name):
         if not pgid:
@@ -1124,11 +1194,7 @@ class RobotControlPage(PlaceholderPage):
 
         self._stopping.add(process_attribute)
         self._set_launch_button_state(process_attribute, True)
-        button = {
-            "sim_process": self.sim_button,
-            "real_process": self.real_button,
-            "servo_process": self.servo_button,
-        }[process_attribute]
+        button = self._process_button(process_attribute)
         button.setText("STOPPING...")
         button.setEnabled(False)
         status_label.setText("STATUS: SHUTTING DOWN ROS 2 NODES...")
@@ -1178,11 +1244,9 @@ class RobotControlPage(PlaceholderPage):
         self._process_groups.pop(process_attribute, None)
         self._stopping.discard(process_attribute)
         self._set_launch_button_state(process_attribute, False)
-        button = {
-            "sim_process": self.sim_button,
-            "real_process": self.real_button,
-            "servo_process": self.servo_button,
-        }[process_attribute]
+        if process_attribute == "csv_process":
+            self._active_csv_mode = None
+        button = self._process_button(process_attribute)
         button.setEnabled(True)
         status_label.setText("STATUS: STOPPED — PROCESS GROUP CLEANED")
         self.write_terminal(f"[{mode_name}] Shutdown sequence complete.")
@@ -1208,11 +1272,7 @@ class RobotControlPage(PlaceholderPage):
         # dedicated process group rather than assuming the parent exit is enough.
         if pgid:
             self._stopping.add(process_attribute)
-            button = {
-                "sim_process": self.sim_button,
-                "real_process": self.real_button,
-                "servo_process": self.servo_button,
-            }[process_attribute]
+            button = self._process_button(process_attribute)
             button.setText("CLEANING...")
             button.setEnabled(False)
             status_label.setText("STATUS: CHECKING CHILD PROCESSES...")
@@ -1257,6 +1317,63 @@ class RobotControlPage(PlaceholderPage):
         else:
             self._set_launch_button_state(process_attribute, False)
             status_label.setText("STATUS: PROCESS ERROR")
+
+    def start_csv_dry_run(self):
+        if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:
+            self._stop_moveit("csv_process")
+            return
+        script_path = (
+            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
+            / "scene" / "scripts" / "openarmx_csv_servo_player.py"
+        )
+        if not script_path.is_file():
+            QMessageBox.critical(
+                self, "CSV Servo Player Not Found",
+                f"Cannot find program:\\n{script_path}"
+            )
+            self.csv_status.setText("STATUS: PROGRAM NOT FOUND")
+            return
+        self._active_csv_mode = "CSV DRY RUN"
+        self._launch_moveit(
+            None, "csv_process", self.csv_status, self._active_csv_mode,
+            launch_command=f"python3 {script_path}",
+            working_directory=script_path.parent
+        )
+
+    def start_csv_execute(self):
+        if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:
+            self._stop_moveit("csv_process")
+            return
+        script_path = (
+            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
+            / "scene" / "scripts" / "openarmx_csv_servo_player.py"
+        )
+        if not script_path.is_file():
+            QMessageBox.critical(
+                self, "CSV Servo Player Not Found",
+                f"Cannot find program:\\n{script_path}"
+            )
+            self.csv_status.setText("STATUS: PROGRAM NOT FOUND")
+            return
+
+        answer = QMessageBox.warning(
+            self,
+            "CSV TRAJECTORY EXECUTION",
+            "This will run openarmx_csv_servo_player.py with --execute and may move the real robot.\\n\\n"
+            "Confirm that the robot workspace is clear and the CSV trajectory is correct.\\n\\n"
+            "Do you want to execute on the real robot?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self._active_csv_mode = "CSV EXECUTE"
+        self._launch_moveit(
+            None, "csv_process", self.csv_status, self._active_csv_mode,
+            launch_command=f"python3 {script_path} --execute",
+            working_directory=script_path.parent
+        )
 
     def start_simulation(self):
         self._launch_moveit(

@@ -18,6 +18,7 @@
 # ============================================================
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -235,6 +236,7 @@ class DevicePage(QWidget):
         self.can_process = None
         self.can_widgets = {}
         self.motor_process = None
+        self.motor_manager_process = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -302,6 +304,17 @@ class DevicePage(QWidget):
         self.motor_button.clicked.connect(self.open_motor_calibration)
         main.addWidget(self.motor_button)
 
+        # Launch the standalone OpenArmX Motor Manager using its dedicated
+        # Miniconda environment, with PYTHONPATH explicitly removed.
+        self.motor_manager_button = QPushButton("MOTOR MANAGER")
+        self.motor_manager_button.setMinimumHeight(46)
+        self.motor_manager_button.setStyleSheet(
+            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
+            "font-size: 12px;"
+        )
+        self.motor_manager_button.clicked.connect(self.open_motor_manager)
+        main.addWidget(self.motor_manager_button)
+
         terminal_panel = HUDPanel("TERMINAL OUTPUT")
         self.terminal = QPlainTextEdit()
         self.terminal.setReadOnly(True)
@@ -358,6 +371,54 @@ class DevicePage(QWidget):
             QMessageBox.critical(
                 self,
                 "Motor Calibration Launch Error",
+                str(exc)
+            )
+
+    def open_motor_manager(self):
+        manager_dir = Path.home() / "openarmx_ws" / "src" / "openarmx_motor_manager"
+        python_exe = Path.home() / "miniconda3" / "envs" / "motor" / "bin" / "python"
+        script_path = manager_dir / "GUI_MultiRobot.py"
+
+        if not python_exe.is_file():
+            QMessageBox.critical(
+                self,
+                "Motor Manager Python Not Found",
+                f"Cannot find the requested Python interpreter:\n{python_exe}"
+            )
+            self.write_terminal(f"ERROR: Motor Manager Python not found: {python_exe}")
+            return
+
+        if not script_path.is_file():
+            QMessageBox.critical(
+                self,
+                "Motor Manager Not Found",
+                f"Cannot find the Motor Manager script:\n{script_path}"
+            )
+            self.write_terminal(f"ERROR: GUI_MultiRobot.py not found: {script_path}")
+            return
+
+        if self.motor_manager_process is not None and self.motor_manager_process.poll() is None:
+            self.write_terminal("Motor Manager is already running.")
+            return
+
+        try:
+            manager_env = os.environ.copy()
+            manager_env.pop("PYTHONPATH", None)
+
+            self.motor_manager_process = subprocess.Popen(
+                [str(python_exe), str(script_path)],
+                cwd=str(manager_dir),
+                env=manager_env,
+                start_new_session=True
+            )
+            self.write_terminal(
+                f"Motor Manager launched (PID {self.motor_manager_process.pid})."
+            )
+        except Exception as exc:
+            self.write_terminal(f"ERROR launching Motor Manager: {exc}")
+            QMessageBox.critical(
+                self,
+                "Motor Manager Launch Error",
                 str(exc)
             )
 

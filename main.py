@@ -1006,7 +1006,7 @@ class RobotControlPage(PlaceholderPage):
             return self.environment_terminal["output"]
         if mode_name == "LEFT SERVO":
             return self.servo_terminal["output"]
-        if mode_name in ("CSV DRY RUN", "CSV EXECUTE", "CSV SERVO PLAYER"):
+        if mode_name in ("CSV DRY RUN", "CSV EXECUTE", "CSV SERVO PLAYER", "BACK HOME LEFT ARM"):
             return self.csv_terminal["output"]
         return None
 

@@ -1519,6 +1519,34 @@ class RobotControlPage(PlaceholderPage):
             self.csv_status.setText("STATUS: PROGRAM NOT FOUND")
             return
 
+        # Do not enable real execution unless the actual local script contains
+        # the controlled MoveIt cancellation and SIGINT handling used by STOP & HOLD.
+        try:
+            player_source = script_path.read_text(encoding="utf-8")
+        except Exception as exc:
+            QMessageBox.critical(
+                self, "Cannot Verify CSV Stop Support",
+                f"Cannot read CSV player source:\\n{script_path}\\n\\n{exc}"
+            )
+            self.csv_status.setText("STATUS: STOP SUPPORT NOT VERIFIED")
+            return
+
+        if (
+            "cancel_goal_async()" not in player_source
+            or "signal.signal(signal.SIGINT" not in player_source
+        ):
+            QMessageBox.critical(
+                self,
+                "CSV Player Requires STOP & HOLD Update",
+                "The local CSV player does not contain the controlled MoveIt "
+                "trajectory-cancellation code. Real execution is blocked until "
+                "the updated player source is copied into this file:\\n\\n"
+                f"{script_path}\\n\\n"
+                "The STOP & HOLD button cannot safely stop an old player version."
+            )
+            self.csv_status.setText("STATUS: UPDATE CSV PLAYER FOR SAFE STOP")
+            return
+
         answer = QMessageBox.warning(
             self,
             "CSV TRAJECTORY EXECUTION",

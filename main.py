@@ -922,8 +922,11 @@ class RobotControlPage(PlaceholderPage):
 
         self.layout().insertLayout(2, grid)
 
-        # One shared terminal for SIMULATION and REAL ROBOT on the left (60%),
-        # and one dedicated LEFT ARM SERVO terminal on the right (40%).
+        # Preserve the 60:40 environment/left-servo terminal row and add
+        # a third, dedicated full-width terminal below for CSV Servo Player.
+        terminal_area = QVBoxLayout()
+        terminal_area.setSpacing(12)
+
         terminal_columns = QHBoxLayout()
         terminal_columns.setSpacing(12)
 
@@ -940,11 +943,19 @@ class RobotControlPage(PlaceholderPage):
             self.clear_servo_terminal
         )
         terminal_columns.addWidget(self.servo_terminal["panel"], 2)
+        terminal_area.addLayout(terminal_columns)
 
-        self.layout().addLayout(terminal_columns, 1)
+        self.csv_terminal = self._create_mode_terminal(
+            "CSV SERVO PLAYER",
+            "CSV Servo Player dry-run and real-robot execution output will appear here.",
+            self.clear_csv_terminal
+        )
+        terminal_area.addWidget(self.csv_terminal["panel"])
+
+        self.layout().addLayout(terminal_area, 1)
 
         self.write_terminal("ROBOT CONTROL PAGE READY.")
-        self.write_terminal("SIMULATION and REAL ROBOT share the left terminal; LEFT SERVO has its own right terminal.")
+        self.write_terminal("SIMULATION and REAL ROBOT share the upper-left terminal; LEFT SERVO has its own upper-right terminal; CSV SERVO PLAYER has a dedicated lower terminal.")
 
     def _create_mode_terminal(self, title, placeholder, clear_callback):
         panel = HUDPanel(title)
@@ -969,10 +980,12 @@ class RobotControlPage(PlaceholderPage):
         return {"panel": panel, "output": output}
 
     def _terminal_for_mode(self, mode_name):
-        if mode_name in ("SIMULATION", "REAL ROBOT", "CSV DRY RUN", "CSV EXECUTE"):
+        if mode_name in ("SIMULATION", "REAL ROBOT"):
             return self.environment_terminal["output"]
         if mode_name == "LEFT SERVO":
             return self.servo_terminal["output"]
+        if mode_name in ("CSV DRY RUN", "CSV EXECUTE", "CSV SERVO PLAYER"):
+            return self.csv_terminal["output"]
         return None
 
     def write_terminal(self, message, mode_name=None):
@@ -988,11 +1001,16 @@ class RobotControlPage(PlaceholderPage):
                 mode_name = "REAL ROBOT"
             elif text.startswith("[LEFT SERVO]"):
                 mode_name = "LEFT SERVO"
+            elif text.startswith("[CSV DRY RUN]"):
+                mode_name = "CSV DRY RUN"
+            elif text.startswith("[CSV EXECUTE]"):
+                mode_name = "CSV EXECUTE"
 
         if mode_name is None:
             outputs = [
                 self.environment_terminal["output"],
                 self.servo_terminal["output"],
+                self.csv_terminal["output"],
             ]
         else:
             target = self._terminal_for_mode(mode_name)
@@ -1008,6 +1026,9 @@ class RobotControlPage(PlaceholderPage):
 
     def clear_servo_terminal(self):
         self.servo_terminal["output"].clear()
+
+    def clear_csv_terminal(self):
+        self.csv_terminal["output"].clear()
 
     def _append_process_output(self, process, mode_name):
         data = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")

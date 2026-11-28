@@ -366,7 +366,7 @@ class DevicePage(QWidget):
 
     def open_motor_calibration(self):
         script_path = Path(__file__).resolve().with_name("motor_calibration.py")
-        if not script_path.is_file():
+        if script_name and not script_path.is_file():
             QMessageBox.critical(
                 self,
                 "Motor Calibration Not Found",
@@ -813,6 +813,7 @@ class RobotControlPage(PlaceholderPage):
 
         self.sim_process = None
         self.real_process = None
+        self.servo_process = None
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -863,6 +864,29 @@ class RobotControlPage(PlaceholderPage):
         real_panel.add_widget(self.real_status)
         grid.addWidget(real_panel, 0, 1)
 
+        # Left-arm Servo launch (ROS 2 launch file, not a shell script).
+        servo_panel = HUDPanel("LEFT ARM SERVO")
+        servo_description = QLabel(
+            "Launch the left-arm MoveIt Servo interface using left_servo.launch.py."
+        )
+        servo_description.setObjectName("Dim")
+        servo_description.setWordWrap(True)
+        servo_panel.add_widget(servo_description)
+
+        self.servo_button = QPushButton("START LEFT SERVO")
+        self.servo_button.setMinimumHeight(56)
+        self.servo_button.setStyleSheet(
+            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
+            "font-size: 13px;"
+        )
+        self.servo_button.clicked.connect(self.start_left_servo)
+        servo_panel.add_widget(self.servo_button)
+
+        self.servo_status = QLabel("STATUS: STANDBY")
+        self.servo_status.setObjectName("Dim")
+        servo_panel.add_widget(self.servo_status)
+        grid.addWidget(servo_panel, 0, 2)
+
         self.layout().insertLayout(2, grid)
 
         # Live terminal for MoveIt launch output and runtime messages.
@@ -910,9 +934,13 @@ class RobotControlPage(PlaceholderPage):
             for line in data.splitlines():
                 self.write_terminal(f"[{mode_name}] {line}")
 
-    def _launch_moveit(self, script_name, process_attribute, status_label, mode_name):
-        script_path = self.MOVEIT_DIR / script_name
-        if not self.MOVEIT_DIR.is_dir():
+    def _launch_moveit(
+        self, script_name, process_attribute, status_label, mode_name,
+        launch_command=None, working_directory=None
+    ):
+        launch_dir = Path(working_directory).expanduser() if working_directory else self.MOVEIT_DIR
+        script_path = (self.MOVEIT_DIR / script_name) if script_name else None
+        if script_name and not self.MOVEIT_DIR.is_dir():
             QMessageBox.critical(
                 self,
                 "MoveIt Directory Not Found",
@@ -935,13 +963,22 @@ class RobotControlPage(PlaceholderPage):
             self._stop_moveit(process, process_attribute, status_label, mode_name)
             return
 
-        command = (
-            "source /opt/ros/humble/setup.bash && "
-            "source ~/openarmx_ws/install/setup.bash && "
-            f"cd {self.MOVEIT_DIR} && "
-            "unset GTK_PATH && "
-            f"bash {script_path}"
-        )
+        if launch_command:
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {launch_dir} && "
+                "unset GTK_PATH && "
+                f"{launch_command}"
+            )
+        else:
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"cd {self.MOVEIT_DIR} && "
+                "unset GTK_PATH && "
+                f"bash {script_path}"
+            )
 
         try:
             process = QProcess(self)
@@ -949,7 +986,7 @@ class RobotControlPage(PlaceholderPage):
             # stop the shell script and all ROS/MoveIt child processes together.
             process.setProgram("setsid")
             process.setArguments(["bash", "-lc", command])
-            process.setWorkingDirectory(str(self.MOVEIT_DIR))
+            process.setWorkingDirectory(str(launch_dir if launch_command else self.MOVEIT_DIR))
             process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
             process.readyReadStandardOutput.connect(
                 lambda p=process, m=mode_name: self._append_process_output(p, m)
@@ -982,6 +1019,8 @@ class RobotControlPage(PlaceholderPage):
             self.sim_button.setText("STOP SIMULATION" if running else "START SIMULATION")
         elif process_attribute == "real_process":
             self.real_button.setText("STOP REAL ROBOT" if running else "START REAL ROBOT")
+        elif process_attribute == "servo_process":
+            self.servo_button.setText("STOP LEFT SERVO" if running else "START LEFT SERVO")
 
     def _stop_moveit(self, process, process_attribute, status_label, mode_name):
         if process.state() == QProcess.ProcessState.NotRunning:
@@ -1024,7 +1063,11 @@ class RobotControlPage(PlaceholderPage):
             process.kill()
 
     def _process_finished(self, status_label, mode_name, exit_code, exit_status):
-        process_attribute = "sim_process" if mode_name == "SIMULATION" else "real_process"
+        process_attribute = {
+            "SIMULATION": "sim_process",
+            "REAL ROBOT": "real_process",
+            "LEFT SERVO": "servo_process",
+        }[mode_name]
         self._set_launch_button_state(process_attribute, False)
         status_label.setText(
             f"STATUS: EXITED (CODE {exit_code})"
@@ -1047,6 +1090,16 @@ class RobotControlPage(PlaceholderPage):
             "sim_process",
             self.sim_status,
             "SIMULATION"
+        )
+
+    def start_left_servo(self):
+        self._launch_moveit(
+            None,
+            "servo_process",
+            self.servo_status,
+            "LEFT SERVO",
+            launch_command="ros2 launch openarmx_bimanual_moveit_config left_servo.launch.py",
+            working_directory=Path.home() / "openarmx_ws",
         )
 
     def start_real_robot(self):

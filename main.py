@@ -22,9 +22,9 @@ import shutil
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtWidgets import QScrollArea
-from motor_calibration_panel import MotorCalibrationPanel
 
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import (
@@ -234,6 +234,7 @@ class DevicePage(QWidget):
         self.log_callback = log_callback or (lambda message: None)
         self.can_process = None
         self.can_widgets = {}
+        self.motor_process = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -291,13 +292,15 @@ class DevicePage(QWidget):
         action_panel.add_widget(self.connection_message)
         main.addWidget(action_panel)
 
-        # Buffer early messages because the motor panel starts its ROS node
-        # during construction, before the terminal widget is created.
-        self._pending_terminal_messages = []
-
-        # Motor inspection panel is placed directly below CAN connection.
-        self.motor_panel = MotorCalibrationPanel(COLORS, log_callback=self.write_terminal)
-        main.addWidget(self.motor_panel)
+        # Launch the original motor dashboard as a separate application.
+        self.motor_button = QPushButton("OPEN MOTOR CALIBRATION")
+        self.motor_button.setMinimumHeight(46)
+        self.motor_button.setStyleSheet(
+            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
+            "font-size: 12px;"
+        )
+        self.motor_button.clicked.connect(self.open_motor_calibration)
+        main.addWidget(self.motor_button)
 
         terminal_panel = HUDPanel("TERMINAL OUTPUT")
         self.terminal = QPlainTextEdit()
@@ -309,11 +312,6 @@ class DevicePage(QWidget):
         )
         terminal_panel.add_widget(self.terminal)
         main.addWidget(terminal_panel, 1)
-
-        # Flush messages emitted while MotorCalibrationPanel was initializing.
-        for pending_message in self._pending_terminal_messages:
-            self.terminal.appendPlainText(pending_message)
-        self._pending_terminal_messages.clear()
 
         self.write_terminal("DEVICE CONNECTION PAGE READY.")
         self.write_terminal("LED: GREEN = both PEAK USB adapters detected; BLUE = CAN interface configured and UP.")
@@ -329,12 +327,39 @@ class DevicePage(QWidget):
     def write_terminal(self, message):
         timestamp = datetime.now().strftime("%H:%M:%S")
         line = f"[{timestamp}] {message}"
-        terminal = getattr(self, "terminal", None)
-        if terminal is None:
-            self._pending_terminal_messages.append(line)
-        else:
-            terminal.appendPlainText(line)
+        self.terminal.appendPlainText(line)
         self.log_callback(message)
+
+    def open_motor_calibration(self):
+        script_path = Path(__file__).resolve().with_name("motor_calibration.py")
+        if not script_path.is_file():
+            QMessageBox.critical(
+                self,
+                "Motor Calibration Not Found",
+                f"Cannot find the dashboard file:\n{script_path}"
+            )
+            self.write_terminal("ERROR: motor_calibration.py was not found.")
+            return
+
+        if self.motor_process is not None and self.motor_process.poll() is None:
+            self.write_terminal("Motor calibration dashboard is already running.")
+            return
+
+        try:
+            self.motor_process = subprocess.Popen(
+                [sys.executable, str(script_path)],
+                cwd=str(script_path.parent)
+            )
+            self.write_terminal(
+                f"Motor calibration dashboard launched (PID {self.motor_process.pid})."
+            )
+        except Exception as exc:
+            self.write_terminal(f"ERROR launching motor calibration dashboard: {exc}")
+            QMessageBox.critical(
+                self,
+                "Motor Calibration Launch Error",
+                str(exc)
+            )
 
     @staticmethod
     def create_led(color):
@@ -888,8 +913,6 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event):
-        if hasattr(self, "device_page") and hasattr(self.device_page, "motor_panel"):
-            self.device_page.motor_panel.shutdown_ros()
         event.accept()
 
 

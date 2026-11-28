@@ -23,6 +23,9 @@ import subprocess
 import sys
 from datetime import datetime
 
+from PySide6.QtWidgets import QScrollArea
+from motor_calibration_panel import MotorCalibrationPanel
+
 from PySide6.QtCore import Qt, QTimer, QProcess
 from PySide6.QtWidgets import (
     QApplication,
@@ -232,9 +235,17 @@ class DevicePage(QWidget):
         self.can_process = None
         self.can_widgets = {}
 
-        main = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        main = QVBoxLayout(content)
         main.setContentsMargins(12, 12, 12, 12)
         main.setSpacing(10)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
 
         heading = QLabel("DEVICE CONNECTION")
         heading.setObjectName("Section")
@@ -279,6 +290,10 @@ class DevicePage(QWidget):
         self.connection_message.setObjectName("Dim")
         action_panel.add_widget(self.connection_message)
         main.addWidget(action_panel)
+
+        # Motor inspection panel is placed directly below CAN connection.
+        self.motor_panel = MotorCalibrationPanel(COLORS, log_callback=self.write_terminal)
+        main.addWidget(self.motor_panel)
 
         terminal_panel = HUDPanel("TERMINAL OUTPUT")
         self.terminal = QPlainTextEdit()
@@ -858,6 +873,11 @@ class MainWindow(QMainWindow):
         self.clock_label.setText(
             datetime.now().strftime("%Y-%m-%d  %H:%M:%S")
         )
+
+    def closeEvent(self, event):
+        if hasattr(self, "device_page") and hasattr(self.device_page, "motor_panel"):
+            self.device_page.motor_panel.shutdown_ros()
+        event.accept()
 
 
 # ============================================================

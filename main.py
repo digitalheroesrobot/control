@@ -292,10 +292,15 @@ class DevicePage(QWidget):
         main.addWidget(terminal_panel, 1)
 
         self.write_terminal("DEVICE CONNECTION PAGE READY.")
-        self.write_terminal("Press CONNECT to check both USB adapters and configure CAN0/CAN1.")
+        self.write_terminal("LED: GREEN = both PEAK USB adapters detected; BLUE = CAN interface configured and UP.")
+        self.write_terminal("NOTE: BLUE confirms Linux CAN link state, not verified motor/bus communication.")
 
-        # LEDs remain OFF until the operator runs the connection sequence.
-        # They turn red only after USB validation and CAN link verification succeed.
+        # USB presence is polled continuously: green = both adapters detected.
+        # Blue = Linux CAN interfaces configured as classic CAN at 1 Mbps and UP.
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.timeout.connect(self.refresh_status)
+        self.refresh_timer.start(2000)
+        self.refresh_status()
 
     def write_terminal(self, message):
         timestamp = datetime.now().strftime("%H:%M:%S")
@@ -405,16 +410,22 @@ class DevicePage(QWidget):
             return {"exists": False, "up": False, "kind": None,
                     "bitrate": None, "error": f"cannot parse ip output: {exc}"}
 
-    def set_can_display(self, interface, connected, detail):
+    def set_can_display(self, interface, connected, detail, usb_present=False):
         widgets = self.can_widgets[interface]
-        color = COLORS["red"] if connected else COLORS["dead"]
+        if connected:
+            color = COLORS["blue"]
+            status_text = f"{interface.upper()} CAN LINK UP"
+        elif usb_present:
+            color = COLORS["green"]
+            status_text = "USB DETECTED — CAN NOT CONFIGURED"
+        else:
+            color = COLORS["dead"]
+            status_text = f"{interface.upper()} NOT CONNECTED"
+
         self.set_led(widgets["led"], color)
-        widgets["status"].setText(
-            f"{interface.upper()} CONNECTED" if connected
-            else f"{interface.upper()} NOT CONNECTED"
-        )
+        widgets["status"].setText(status_text)
         widgets["status"].setStyleSheet(
-            f"color: {color}; font-size: 16px; font-weight: bold;"
+            f"color: {color}; font-size: 14px; font-weight: bold;"
         )
         widgets["detail"].setText(detail)
 
@@ -424,48 +435,54 @@ class DevicePage(QWidget):
             self.usb_summary.setText("USB CHECK ERROR")
             self.usb_summary.setStyleSheet(f"color: {COLORS['orange']};")
             self.usb_detail.setText(str(usb_info))
+            for interface in ("can0", "can1"):
+                self.set_can_display(
+                    interface, False, "USB DETECTION ERROR", usb_present=False
+                )
             return
 
-        if usb_count < self.REQUIRED_USB_COUNT:
+        usb_present = usb_count >= self.REQUIRED_USB_COUNT
+        if usb_present:
             self.usb_summary.setText(
-                f"USB CHECK FAILED — FOUND {usb_count} / REQUIRED {self.REQUIRED_USB_COUNT}"
+                f"USB CHECK PASSED — {usb_count} PEAK ADAPTERS DETECTED"
             )
-            self.usb_summary.setStyleSheet(f"color: {COLORS['red']};")
+            self.usb_summary.setStyleSheet(f"color: {COLORS['green']};")
+            self.usb_detail.setText(" | ".join(usb_info))
+        else:
+            self.usb_summary.setText(
+                f"USB NOT READY — FOUND {usb_count} / REQUIRED {self.REQUIRED_USB_COUNT}"
+            )
+            self.usb_summary.setStyleSheet(f"color: {COLORS['orange']};")
             self.usb_detail.setText(
                 "Detected: " + (" | ".join(usb_info) if usb_info else "No PEAK adapter found")
             )
-            for interface in ("can0", "can1"):
-                self.set_can_display(interface, False, "USB CHECK NOT PASSED")
-            return
-
-        self.usb_summary.setText(
-            f"USB CHECK PASSED — {usb_count} PEAK ADAPTERS DETECTED"
-        )
-        self.usb_summary.setStyleSheet(f"color: {COLORS['green']};")
-        self.usb_detail.setText(" | ".join(usb_info))
 
         for interface in ("can0", "can1"):
             info = self.inspect_can_interface(interface)
-            connected = (
-                info["exists"] and info["up"] and
+            can_link_up = (
+                usb_present and info["exists"] and info["up"] and
                 info["kind"] == "can" and
                 info["bitrate"] == self.CAN_BITRATE
             )
-            if connected:
+            if can_link_up:
                 detail = "CLASSIC CAN  |  1,000,000 bit/s  |  LINK UP"
-            else:
+            elif usb_present:
                 detail = info["error"] or (
                     f"KIND={info['kind']}  UP={info['up']}  "
                     f"BITRATE={info['bitrate']}"
                 )
-            self.set_can_display(interface, connected, detail)
+            else:
+                detail = "BOTH PEAK USB ADAPTERS REQUIRED"
+            self.set_can_display(
+                interface, can_link_up, detail, usb_present=usb_present
+            )
 
     def connect_both_can(self):
         if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
             return
 
-        self.set_can_display("can0", False, "CONNECTION SEQUENCE IN PROGRESS")
-        self.set_can_display("can1", False, "CONNECTION SEQUENCE IN PROGRESS")
+        self.set_can_display("can0", False, "CONNECTION SEQUENCE IN PROGRESS", usb_present=True)
+        self.set_can_display("can1", False, "CONNECTION SEQUENCE IN PROGRESS", usb_present=True)
 
         self.write_terminal("$ lsusb")
         usb_count, usb_info = self.detect_peak_usb()
@@ -490,8 +507,8 @@ class DevicePage(QWidget):
             self.usb_detail.setText(message)
             self.connection_message.setText("USB CHECK FAILED — CAN COMMANDS NOT RUN")
             self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
-            self.set_can_display("can0", False, "USB CHECK FAILED")
-            self.set_can_display("can1", False, "USB CHECK FAILED")
+            self.set_can_display("can0", False, "USB CHECK FAILED", usb_present=False)
+            self.set_can_display("can1", False, "USB CHECK FAILED", usb_present=False)
             QMessageBox.warning(self, "PEAK USB CHECK FAILED", message)
             return
 
@@ -602,7 +619,7 @@ exit 0
                 (info["error"] or
                  f"KIND={info['kind']}  UP={info['up']}  BITRATE={info['bitrate']}")
             )
-            self.set_can_display(interface, connected, detail)
+            self.set_can_display(interface, connected, detail, usb_present=all_connected)
             self.write_terminal(
                 f"{interface}: {'CONNECTED' if connected else 'NOT CONNECTED'} — {detail}"
             )

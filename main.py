@@ -946,8 +946,12 @@ class RobotControlPage(PlaceholderPage):
         launch_command=None, working_directory=None
     ):
         launch_dir = Path(working_directory).expanduser() if working_directory else self.MOVEIT_DIR
+        script_path = None
 
-        if launch_command:
+        # A ROS 2 launch command is executed directly; it does not have a
+        # shell-script path to validate. Only the two MoveIt wrapper launches
+        # use script_name and require a real .sh file.
+        if launch_command is not None:
             if not launch_dir.is_dir():
                 QMessageBox.critical(
                     self, "Launch Directory Not Found",
@@ -957,7 +961,13 @@ class RobotControlPage(PlaceholderPage):
                 return
             command_body = launch_command
         else:
-            script_path = self.MOVEIT_DIR / script_name
+            if not script_name:
+                QMessageBox.critical(
+                    self, "Launch Configuration Error",
+                    "Neither a ROS 2 launch command nor a shell script was provided."
+                )
+                status_label.setText("STATUS: INVALID LAUNCH CONFIGURATION")
+                return
             if not self.MOVEIT_DIR.is_dir():
                 QMessageBox.critical(
                     self, "MoveIt Directory Not Found",
@@ -965,6 +975,7 @@ class RobotControlPage(PlaceholderPage):
                 )
                 status_label.setText("STATUS: DIRECTORY NOT FOUND")
                 return
+            script_path = self.MOVEIT_DIR / script_name
             if not script_path.is_file():
                 QMessageBox.critical(
                     self, "Launch Script Not Found",

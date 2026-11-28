@@ -366,7 +366,7 @@ class DevicePage(QWidget):
 
     def open_motor_calibration(self):
         script_path = Path(__file__).resolve().with_name("motor_calibration.py")
-        if script_name and not script_path.is_file():
+        if not script_path.is_file():
             QMessageBox.critical(
                 self,
                 "Motor Calibration Not Found",
@@ -926,6 +926,13 @@ class RobotControlPage(PlaceholderPage):
             for line in data.splitlines():
                 self.write_terminal(f"[{mode_name}] {line}")
 
+    def _record_process_group(self, process_attribute, process):
+        pid = int(process.processId() or 0)
+        if pid:
+            self._process_groups[process_attribute] = pid
+            _, mode_name = self._process_info(process_attribute)
+            self.write_terminal(f"[{mode_name}] Dedicated process group established: {pid}.")
+
     def _process_info(self, process_attribute):
         mapping = {
             "sim_process": (self.sim_status, "SIMULATION"),
@@ -989,6 +996,10 @@ class RobotControlPage(PlaceholderPage):
         process.setArguments(["bash", "-lc", command])
         process.setWorkingDirectory(str(launch_dir))
         process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        process.started.connect(
+            lambda attr=process_attribute, p=process:
+                self._record_process_group(attr, p)
+        )
         process.readyReadStandardOutput.connect(
             lambda p=process, m=mode_name: self._append_process_output(p, m)
         )

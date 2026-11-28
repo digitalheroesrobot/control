@@ -621,7 +621,7 @@ exit 0
             )
             self.set_can_display(interface, connected, detail, usb_present=all_connected)
             self.write_terminal(
-                f"{interface}: {'CONNECTED' if connected else 'NOT CONNECTED'} — {detail}"
+                f"{interface}: {'CAN LINK UP' if connected else 'NOT CONNECTED'} — {detail}"
             )
 
         success = (
@@ -636,7 +636,7 @@ exit 0
         )
 
         if success:
-            self.connection_message.setText("BOTH CAN INTERFACES CONNECTED")
+            self.connection_message.setText("BOTH CAN INTERFACES CONFIGURED — LINK UP")
             self.connection_message.setStyleSheet(
                 f"color: {COLORS['red']}; font-weight: bold;"
             )

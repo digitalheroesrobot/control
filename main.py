@@ -3936,6 +3936,7 @@ def cleanup_existing_ros_processes():
     )
 
     process_info = {}
+    all_parents = {}
     try:
         entries = list(Path("/proc").iterdir())
     except OSError as exc:
@@ -3960,7 +3961,9 @@ def cleanup_existing_ros_processes():
             ppid = int(tail[1])
             if state == "Z":
                 continue
-            process_info[pid] = {"ppid": ppid, "cmdline": cmdline[:240]}
+            all_parents[pid] = ppid
+            if any(marker in cmdline for marker in markers):
+                process_info[pid] = {"ppid": ppid, "cmdline": cmdline[:240]}
         except (OSError, ValueError, IndexError):
             # Process exited while /proc was being inspected.
             continue
@@ -3975,8 +3978,8 @@ def cleanup_existing_ros_processes():
     changed = True
     while changed:
         changed = False
-        for pid, info in process_info.items():
-            if info["ppid"] in selected and pid not in selected:
+        for pid, ppid in all_parents.items():
+            if ppid in selected and pid not in selected:
                 selected.add(pid)
                 changed = True
 

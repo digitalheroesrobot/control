@@ -2658,13 +2658,18 @@ class ParametersPage(QWidget):
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
 
+        build_terminal_panel = HUDPanel("INTEGRATED BUILD TERMINAL")
+        self.build_terminal_output = EmbeddedTerminal(self)
+        self.build_terminal_output.setMinimumHeight(150)
+        build_terminal_panel.add_widget(self.build_terminal_output)
+        outer.addWidget(build_terminal_panel, 1)
+
         self.refresh_backups()
         self._log("PARAMETERS PAGE READY. Simulation configuration is intentionally not provided.")
         self._log("Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
 
     def _log(self, message):
-        # Parameters operations are short one-shot commands, not persistent
-        # terminal sessions. Keep diagnostics in the application log only.
+        self.build_terminal_output.append_output(f"[PARAMETERS] {message}\n")
         print(f"[PARAMETERS] {message}", flush=True)
 
     def _values(self):
@@ -2965,7 +2970,7 @@ class ParametersPage(QWidget):
             QMessageBox.critical(
                 self, "Hardware Build Failed",
                 f"colcon build did not complete successfully. Exit code: {command_exit_code}.\n\n"
-                "The edited source and pre-build backup were preserved. Review the external build terminal."
+                "The edited source and pre-build backup were preserved. Review the integrated build terminal."
             )
         self.build_process = None
 
@@ -3092,23 +3097,17 @@ class ParametersPage(QWidget):
                 "colcon build --symlink-install --packages-select openarmx_hardware "
                 "--cmake-args -DPython3_EXECUTABLE=/usr/bin/python3"
             )
-            runner_path, self.build_pid_file, self.build_exit_file = create_terminal_runner(
-                "hardware_build", command, self.WORKSPACE
-            )
             self.build_source_backup = source_backup
-            self.build_process = QProcess(self)
+            self.build_process = start_embedded_command(
+                self, command, self.WORKSPACE,
+                self.build_terminal_output, "HARDWARE BUILD"
+            )
             self.build_process.finished.connect(self._on_build_terminal_finished)
             self.build_process.errorOccurred.connect(self._on_build_terminal_error)
-            self.build_process.start(
-                shutil.which("gnome-terminal") or "gnome-terminal",
-                [
-                    "--wait", "--title=OPENARMX HARDWARE BUILD",
-                    "--", "bash", str(runner_path)
-                ],
-            )
+            self.build_process.start("setsid", ["bash", "-lc", command])
             self.build_button.setEnabled(False)
-            self.status.setText("STATUS: COLCON BUILD RUNNING — SEE HARDWARE BUILD TERMINAL")
-            self._log("Colcon build opened in its own terminal window.")
+            self.status.setText("STATUS: COLCON BUILD RUNNING — SEE INTEGRATED BUILD TERMINAL")
+            self._log("Colcon build started in the integrated terminal.")
             return
         except Exception as exc:
             self.status.setText("STATUS: HARDWARE BUILD FAILED — CHECK LOG")

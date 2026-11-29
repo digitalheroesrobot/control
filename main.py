@@ -2351,7 +2351,7 @@ class RobotStatusPage(QWidget):
         self.health_banner.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         self.health_details = QPlainTextEdit()
         self.health_details.setReadOnly(True)
-        self.health_details.setMaximumHeight(112)
+        self.health_details.setMaximumHeight(220)
         self.health_details.setPlaceholderText("No diagnostic information received yet.")
         alert_panel.add_widget(self.health_banner)
         alert_panel.add_widget(self.health_details)
@@ -2799,6 +2799,13 @@ class RobotStatusPage(QWidget):
                 state_text += " / PLAN OUTSIDE SAFE"
                 severity = "critical"
             self._set_cell(self.joint_limit_table, row, 6, state_text)
+            plan_text = (
+                f"Planned trajectory: [{self._fmt(trajectory_min, 5)}, "
+                f"{self._fmt(trajectory_max, 5)}] rad\\n"
+                f"Allowed range: [{self._fmt(safe_low, 5)}, "
+                f"{self._fmt(safe_high, 5)}] rad"
+            )
+            self.joint_limit_table.item(row, 6).setToolTip(plan_text)
             self._color_cell(self.joint_limit_table, row, 6, severity)
 
     @staticmethod
@@ -2833,6 +2840,38 @@ class RobotStatusPage(QWidget):
     def _evaluate_robot_health(self, data):
         critical, warnings = [], []
         states = data.get("joint_limit_state") or {}
+        fault = data.get("fault") if isinstance(data.get("fault"), dict) else None
+        if fault:
+            fault_type = str(fault.get("type") or "PLAYER_ERROR")
+            fault_message = str(fault.get("message") or data.get("last_error") or "Unspecified player failure")
+            critical.append(f"FAILURE TYPE: {fault_type}")
+            critical.append(f"ROOT CAUSE: {fault_message}")
+            for item in fault.get("joints") or []:
+                joint = str(item.get("joint") or "UNKNOWN JOINT")
+                critical.append(
+                    f"{joint}: planned [{self._fmt(item.get('trajectory_min_rad'), 5)}, "
+                    f"{self._fmt(item.get('trajectory_max_rad'), 5)}] rad; "
+                    f"allowed [{self._fmt(item.get('allowed_lower_rad'), 5)}, "
+                    f"{self._fmt(item.get('allowed_upper_rad'), 5)}] rad; "
+                    f"excess low={self._fmt(item.get('lower_excess_rad'), 5)} rad, "
+                    f"high={self._fmt(item.get('upper_excess_rad'), 5)} rad."
+                )
+            pe = data.get("position_error_m")
+            oe = data.get("orientation_error_rad")
+            critical.append(
+                "TCP ERROR AT FAILURE: position="
+                f"{self._fmt(pe * 1000.0 if pe is not None else None, 2)} mm, "
+                "orientation="
+                f"{self._fmt(math.degrees(oe) if oe is not None else None, 3)} deg."
+            )
+            actual_joints = data.get("joint_actual_rad") or {}
+            critical.append(
+                "MEASURED JOINTS AT FAILURE: "
+                + ", ".join(
+                    f"J{i + 1}={self._fmt(actual_joints.get(name), 5)} rad"
+                    for i, name in enumerate(self.JOINT_NAMES)
+                )
+            )
         for name in self.JOINT_NAMES:
             state = states.get(name) or {}
             actual = state.get("actual_rad")
@@ -3298,10 +3337,34 @@ class RobotStatusPage(QWidget):
             f"STAGE: {stage}",
             "TCP FEEDBACK FRAME: world -> openarmx_left_hand_tcp",
             f"SERVO STATUS: {data.get('servo_status') if data.get('servo_status') is not None else 'NOT RECEIVED'}",
+            f"LAST ERROR: {data.get('last_error') or '--'}",
             "JOINT ERROR: planned MoveIt endpoint minus current /joint_states feedback.",
             "TCP POSITION ERROR: Euclidean target-to-actual distance; XYZ row errors are shown in mm.",
             "TCP ORIENTATION ERROR: quaternion geodesic angle; qx/qy/qz/qw rows show component differences."
         ]
+        fault = data.get("fault") if isinstance(data.get("fault"), dict) else None
+        if fault:
+            details.extend([
+                "",
+                "========== FAILURE DIAGNOSTICS ==========",
+                f"TYPE: {fault.get('type', '--')}",
+                f"ROOT CAUSE: {fault.get('message', data.get('last_error', '--'))}",
+            ])
+            for item in fault.get("joints") or []:
+                name = str(item.get("joint") or "UNKNOWN")
+                details.append(
+                    f"{name}: PLAN [{self._fmt(item.get('trajectory_min_rad'), 5)}, "
+                    f"{self._fmt(item.get('trajectory_max_rad'), 5)}] rad | "
+                    f"ALLOWED [{self._fmt(item.get('allowed_lower_rad'), 5)}, "
+                    f"{self._fmt(item.get('allowed_upper_rad'), 5)}] rad | "
+                    f"EXCESS LOW/HIGH [{self._fmt(item.get('lower_excess_rad'), 5)}, "
+                    f"{self._fmt(item.get('upper_excess_rad'), 5)}] rad"
+                )
+            details.append(
+                "TCP AT FAILURE: TARGET="
+                f"{target if isinstance(target, list) else '--'} | "
+                f"ACTUAL={actual if isinstance(actual, list) else '--'}"
+            )
         self.detail_text.setPlainText("\n".join(details))
 
         # csv_line is the original physical file line, so it remains

@@ -391,58 +391,6 @@ def stop_terminal_process_group(pgid, graceful_seconds=5.0):
 
 # Persistent ownership registry for ROS process groups started by this Control Station.
 # It intentionally never scans or terminates unrelated ROS/RViz processes.
-ROS_SESSION_REGISTRY = (
-    Path.home() / ".config" / "openarmx_control_station" / "managed_ros_process_groups.json"
-)
-
-
-def _proc_start_time(pid):
-    """Return Linux /proc start-time ticks for PID, or None if it no longer exists."""
-    try:
-        stat = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8")
-        fields = stat[stat.rfind(")") + 2:].split()
-        return fields[19]
-    except (OSError, ValueError, IndexError):
-        return None
-
-
-def _read_ros_session_registry():
-    try:
-        data = json.loads(ROS_SESSION_REGISTRY.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except (OSError, json.JSONDecodeError):
-        return {}
-
-
-def _write_ros_session_registry(data):
-    ROS_SESSION_REGISTRY.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = ROS_SESSION_REGISTRY.with_suffix(".tmp")
-    temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    temp_path.replace(ROS_SESSION_REGISTRY)
-
-
-def register_managed_ros_group(process_attribute, pgid, label):
-    """Persist the identity of a process group created by this application."""
-    start_time = _proc_start_time(pgid)
-    if not start_time:
-        return
-    registry = _read_ros_session_registry()
-    registry[process_attribute] = {
-        "pgid": int(pgid),
-        "leader_start_time": start_time,
-        "label": str(label),
-    }
-    _write_ros_session_registry(registry)
-
-
-def unregister_managed_ros_group(process_attribute, pgid=None):
-    registry = _read_ros_session_registry()
-    entry = registry.get(process_attribute)
-    if entry is not None and (pgid is None or int(entry.get("pgid", -1)) == int(pgid)):
-        registry.pop(process_attribute, None)
-        _write_ros_session_registry(registry)
-
-
 def _current_process_ancestors():
     """PIDs belonging to this Control Station's own parent chain."""
     protected = {os.getpid()}
@@ -475,7 +423,7 @@ def _is_ros_or_rviz_process(pid, protected_pids):
         # because their environment was sourced from a ROS setup file.
         shell_or_terminal = {
             "bash", "sh", "zsh", "fish", "gnome-terminal-", "gnome-terminal",
-            " konsole", "xterm", "ptyxis", "code", "gnome-shell"
+            "konsole", "xterm", "ptyxis", "code", "gnome-shell"
         }
         cmd_lower = cmd.lower()
         explicit_ros_command = any(token in cmd_lower for token in (
@@ -544,30 +492,39 @@ def cleanup_all_ros_rviz_processes():
             break
         time.sleep(0.1)
 
-    for sig, wait_seconds in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0.0)):
-        for pid in list(stopped):
+    for pid in list(stopped):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            stopped.remove(pid)
+        except PermissionError:
+            failed.append(pid)
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        alive = []
+        for pid in stopped:
             try:
-                os.kill(pid, sig)
+                os.kill(pid, 0)
+                alive.append(pid)
             except ProcessLookupError:
-                stopped.remove(pid)
+                pass
             except PermissionError:
-                failed.append(pid)
-        if wait_seconds:
-            deadline = time.monotonic() + wait_seconds
-            while time.monotonic() < deadline:
-                alive = []
-                for pid in stopped:
-                    try:
-                        os.kill(pid, 0)
-                        alive.append(pid)
-                    except ProcessLookupError:
-                        pass
-                    except PermissionError:
-                        alive.append(pid)
-                stopped = alive
-                if not stopped:
-                    break
-                time.sleep(0.1)
+                alive.append(pid)
+        stopped = alive
+        if not stopped:
+            break
+        time.sleep(0.1)
+
+    # Force termination only for the same remaining ROS/RViz PIDs identified above.
+    for pid in list(stopped):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            stopped.remove(pid)
+        except PermissionError:
+            failed.append(pid)
+    if stopped:
+        time.sleep(0.2)
 
     # Also explicitly stop the ROS 2 CLI daemon, which is not necessarily
     # associated with an active launch process.
@@ -1415,7 +1372,6 @@ class RobotControlPage(PlaceholderPage):
         pgid = self._read_process_group(process_attribute)
         if pgid:
             _, mode_name = self._process_info(process_attribute)
-            register_managed_ros_group(process_attribute, pgid, mode_name)
             self.write_terminal(
                 f"Managed process group established and registered: {pgid}.", mode_name
             )
@@ -1751,7 +1707,6 @@ class RobotControlPage(PlaceholderPage):
         pid_path = self._pid_files.get(process_attribute)
         if pid_path:
             Path(pid_path).unlink(missing_ok=True)
-        unregister_managed_ros_group(process_attribute, pgid)
         self._process_groups.pop(process_attribute, None)
         self._stopping.discard(process_attribute)
         self._set_launch_button_state(process_attribute, False)

@@ -3165,6 +3165,36 @@ class MainWindow(QMainWindow):
             datetime.now().strftime("%Y-%m-%d  %H:%M:%S")
         )
 
+    def _stop_ros2_cli_daemon(self):
+        """
+        Stop the ROS 2 CLI daemon for this application's default domain.
+        The daemon is detached by ros2cli and is not part of a launch
+        process group, so it needs the supported ros2 daemon stop command.
+        """
+        env = os.environ.copy()
+        env.pop("ROS_DOMAIN_ID", None)
+        env.pop("ROS_LOCALHOST_ONLY", None)
+        command = (
+            "source /opt/ros/humble/setup.bash >/dev/null 2>&1 && "
+            "ros2 daemon stop"
+        )
+        try:
+            result = subprocess.run(
+                ["bash", "-lc", command],
+                cwd=str(Path.home() / "openarmx_ws"),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            self.write_log(
+                "ROS 2 CLI daemon stop requested for the default domain "
+                f"(exit={result.returncode})."
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.write_log(f"ROS 2 CLI daemon stop could not complete: {exc}")
+
     def closeEvent(self, event):
         robot_jobs = (
             self.robot_control_page.active_process_names()
@@ -3219,6 +3249,7 @@ class MainWindow(QMainWindow):
             self.robot_status_page.shutdown()
         if hasattr(self, "parameters_page"):
             self.parameters_page.shutdown_all()
+        self._stop_ros2_cli_daemon()
 
         event.accept()
 

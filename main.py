@@ -1145,7 +1145,7 @@ class RobotControlPage(PlaceholderPage):
         self.terminal_output = EmbeddedTerminal(self)
         self.terminal_output.setMinimumHeight(190)
         terminal_panel.add_widget(self.terminal_output)
-        self.layout().addWidget(terminal_panel)
+        self.layout().insertWidget(3, terminal_panel)
 
         self.write_terminal("ROBOT CONTROL PAGE READY — integrated terminal enabled.")
 

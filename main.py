@@ -2546,6 +2546,8 @@ class RobotStatusPage(QWidget):
         self.waypoint_table.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerItem
         )
+        # Keep CSV rows visually uniform; current-waypoint selection is styled separately.
+        self.waypoint_table.setAlternatingRowColors(False)
         csv_panel.add_widget(self.waypoint_table)
         self.csv_summary = QLabel("CSV NOT LOADED")
         self.csv_summary.setObjectName("Dim")
@@ -3458,7 +3460,17 @@ class RobotStatusPage(QWidget):
                 range_excess(actual, safe_low, safe_high),
                 range_excess(actual, physical_low, physical_high)
             )
+            # Check both the displayed PLAN endpoint and the complete planned
+            # trajectory envelope. A path can exceed a limit even when its
+            # final waypoint happens to return inside the allowed range.
+            trajectory_min = state.get("trajectory_min_rad")
+            trajectory_max = state.get("trajectory_max_rad")
             plan_excess = range_excess(planned, safe_low, safe_high)
+            plan_excess = max(
+                plan_excess,
+                range_excess(trajectory_min, safe_low, safe_high),
+                range_excess(trajectory_max, safe_low, safe_high),
+            )
             joint_excess = max(actual_excess, plan_excess)
             if joint_excess > 1e-6:
                 self.joint_limit_excess[row] = joint_excess
@@ -3484,7 +3496,8 @@ class RobotStatusPage(QWidget):
                 f"SAFE range (physical limits adjusted by configured margin): "
                 f"[{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}] rad\\n"
                 f"PHYSICAL range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\\n"
-                f"Plan: {self._fmt(planned, 5)} rad\\n"
+                f"Plan endpoint: {self._fmt(planned, 5)} rad\\n"
+                f"Plan trajectory min/max: {self._fmt(trajectory_min, 5)} / {self._fmt(trajectory_max, 5)} rad\\n"
                 f"Actual: {self._fmt(actual, 5)} rad\\n"
                 f"Feedback topic: /joint_states; age: {age_text}; freshness: {freshness_text}; publishers: {publisher_text}\\n"
                 f"Error (PLAN - ACTUAL): {self._fmt(error, 5)} rad"
@@ -3502,7 +3515,6 @@ class RobotStatusPage(QWidget):
             )
             alarm_rows.add(worst_joint_row)
         self.joint_alarm_rows = alarm_rows
-        self.joint_alarm_phase = False
         self._render_joint_alarm_rows()
 
         target = data.get("target_pose")

@@ -2782,50 +2782,68 @@ class ParametersPage(QWidget):
             ("home_process", "BACK HOME LEFT ARM"),
             ("servo_process", "LEFT SERVO"),
             ("real_process", "REAL ROBOT"),
+            ("sim_process", "SIMULATION"),
         ):
             process = getattr(control, attr, None)
-            if process is None or process.state() == QProcess.ProcessState.NotRunning:
-                continue
             pgid = control._read_process_group(attr) or control._process_groups.get(attr)
-            if pgid is None or pgid <= 1:
-                wrapper_pid = read_terminal_wrapper_pid(control._pid_files.get(attr))
-                if wrapper_pid is None:
-                    raise RuntimeError(
-                        f"{label}: external terminal has not published a process ID; "
-                        "cannot safely stop it. Close the terminal manually and retry the build."
-                    )
-                os.kill(wrapper_pid, signal.SIGTERM)
-            else:
+            wrapper_pid = read_terminal_wrapper_pid(control._pid_files.get(attr))
+            process_running = (
+                process is not None
+                and process.state() != QProcess.ProcessState.NotRunning
+            )
+            if not process_running and not pgid and not wrapper_pid:
+                continue
+
+            if pgid is not None and pgid > 1:
                 control._signal_process_group(pgid, signal.SIGINT, label)
-            if not process.waitForFinished(20000):
+            elif wrapper_pid is not None:
+                os.kill(wrapper_pid, signal.SIGTERM)
+
+            if process_running and not process.waitForFinished(20000):
                 raise RuntimeError(
                     f"{label} did not exit within 20 seconds. Build cancelled; "
                     "do not force-kill the process. Verify the robot is stopped."
                 )
+            deadline = time.monotonic() + 2.0
+            while pgid and terminal_process_group_exists(pgid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if pgid and terminal_process_group_exists(pgid):
+                raise RuntimeError(
+                    f"{label} terminal closed but process group {pgid} is still alive. "
+                    "Build cancelled; verify the robot is stopped."
+                )
             stopped.append(label)
 
         device = self.device_page
-        manager = getattr(device, "motor_manager_process", None) if device else None
-        if manager is not None and manager.poll() is None:
-            manager_pgid = read_terminal_pid(device.motor_manager_pid_file) if device.motor_manager_pid_file else None
-            if manager_pgid is None:
-                manager_wrapper = read_terminal_wrapper_pid(device.motor_manager_pid_file)
-                if manager_wrapper is None:
+        if device is not None:
+            for label, manager, pid_file in (
+                ("MOTOR MANAGER", device.motor_manager_process, device.motor_manager_pid_file),
+                ("MOTOR CALIBRATION", device.motor_process, device.motor_pid_file),
+            ):
+                if manager is None:
+                    continue
+                manager_pgid = read_terminal_pid(pid_file) if pid_file else None
+                manager_wrapper = read_terminal_wrapper_pid(pid_file)
+                if manager.poll() is not None and not manager_pgid and not manager_wrapper:
+                    continue
+                if manager_pgid:
+                    try:
+                        os.killpg(manager_pgid, signal.SIGINT)
+                    except ProcessLookupError:
+                        pass
+                elif manager_wrapper:
+                    os.kill(manager_wrapper, signal.SIGTERM)
+                try:
+                    manager.wait(timeout=15)
+                except subprocess.TimeoutExpired:
                     raise RuntimeError(
-                        "Motor Manager terminal has not published a process ID. "
-                        "Build cancelled; close the Motor Manager terminal manually."
+                        f"{label} did not close after SIGINT. Build cancelled; verify it manually."
                     )
-                stop_terminal_wrapper(manager_wrapper, graceful_seconds=8.0)
-            else:
-                stop_terminal_process_group(manager_pgid, graceful_seconds=8.0)
-            try:
-                manager.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                raise RuntimeError(
-                    "Motor Manager terminal did not close after its process group was stopped. "
-                    "Build cancelled; verify it manually."
-                )
-            stopped.append("MOTOR MANAGER")
+                if manager_pgid and terminal_process_group_exists(manager_pgid):
+                    raise RuntimeError(
+                        f"{label} process group {manager_pgid} is still alive. Build cancelled."
+                    )
+                stopped.append(label)
         return stopped
 
     def _on_build_terminal_finished(self, terminal_exit_code, exit_status):
@@ -2891,15 +2909,15 @@ class ParametersPage(QWidget):
 
     def shutdown_all(self):
         process = self.build_process
-        if process is None:
-            return
-        pgid = read_terminal_pid(self.build_pid_file)
+        pgid = read_terminal_pid(self.build_pid_file) if self.build_pid_file else None
         wrapper_pid = read_terminal_wrapper_pid(self.build_pid_file)
+        if process is None and not pgid and not wrapper_pid:
+            return
         if pgid:
             stop_terminal_process_group(pgid, graceful_seconds=5.0)
         elif wrapper_pid:
             stop_terminal_wrapper(wrapper_pid, graceful_seconds=7.0)
-        if process.state() != QProcess.ProcessState.NotRunning:
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
             process.waitForFinished(8000)
             if process.state() != QProcess.ProcessState.NotRunning:
                 process.terminate()
@@ -2958,7 +2976,7 @@ class ParametersPage(QWidget):
             "This operation will:\\n"
             "1. Locate the current v10_simple_hardware.cpp source file.\\n"
             "2. Create a timestamped backup of that source file.\\n"
-            "3. Gracefully stop CSV Servo Player, Back Home, Left Servo, Real Robot and Motor Manager if running.\\n"
+            "3. Gracefully stop Simulation, CSV Servo Player, Back Home, Left Servo, Real Robot, Motor Manager and Motor Calibration if running.\\n"
             "4. Build the existing openarmx_hardware source with colcon.\\n\\n"
             "IMPORTANT: The GUI will NOT edit or overwrite any KP/KD values in the C++ file.\\n"
             "First use OPEN HARDWARE SOURCE, edit kp_values_ / kd_values_ manually, save the file, then build.\\n\\n"

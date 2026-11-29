@@ -1996,6 +1996,7 @@ class ParametersPage(QWidget):
 
         for attr, label in (
             ("csv_process", "CSV SERVO PLAYER"),
+            ("home_process", "BACK HOME LEFT ARM"),
             ("servo_process", "LEFT SERVO"),
             ("real_process", "REAL ROBOT"),
         ):

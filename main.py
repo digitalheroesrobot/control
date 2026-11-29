@@ -559,14 +559,14 @@ class DevicePage(QWidget):
                 )
                 if text_result.returncode == 0:
                     output = text_result.stdout
-                    m = re.search(r"\\bbitrate\\s+(\\d+)", output)
+                    m = re.search(r"\bbitrate\s+(\d+)", output)
                     if bitrate is None and m:
                         bitrate = int(m.group(1))
-                    m = re.search(r"\\bcan state\\s+([A-Z-]+)", output, re.IGNORECASE)
+                    m = re.search(r"\bcan state\s+([A-Z-]+)", output, re.IGNORECASE)
                     if can_state is None and m:
                         can_state = m.group(1).upper()
                     m = re.search(
-                        r"berr-counter\\s+tx\\s+(\\d+)\\s+rx\\s+(\\d+)",
+                        r"berr-counter\s+tx\s+(\d+)\s+rx\s+(\d+)",
                         output, re.IGNORECASE
                     )
                     if m:

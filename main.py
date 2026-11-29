@@ -2473,6 +2473,14 @@ class RobotStatusPage(QWidget):
         history_row.addWidget(self.fault_history_button)
         self.fault_history_count = QLabel("SAVED FAULTS: 0")
         self.fault_history_count.setObjectName("Dim")
+        try:
+            saved_count = (
+                len(self.FAULT_HISTORY_PATH.read_text(encoding="utf-8").splitlines())
+                if self.FAULT_HISTORY_PATH.is_file() else 0
+            )
+            self.fault_history_count.setText(f"SAVED FAULTS: {saved_count}")
+        except OSError:
+            self.fault_history_count.setText("SAVED FAULTS: UNAVAILABLE")
         history_row.addWidget(self.fault_history_count, 1)
         detail_panel.add_layout(history_row)
         live_grid.addWidget(detail_panel, 1, 1)

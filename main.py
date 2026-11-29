@@ -3199,6 +3199,7 @@ class RobotStatusPage(QWidget):
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
         self.joint_row_severity = {}
+        self.joint_limit_excess = {}
         self.joint_feedback_source_label.setText(
             "FEEDBACK SOURCE: /joint_states  |  WAITING FOR FRESH ROS JOINTSTATE"
         )
@@ -3474,6 +3475,7 @@ class RobotStatusPage(QWidget):
         )
         alarm_rows = set()
         self.joint_row_severity = {}
+        self.joint_limit_excess = {}
         for row, name in enumerate(self.JOINT_NAMES):
             state = joint_states.get(name) or {}
             actual = actual_joints.get(name, state.get("actual_rad"))
@@ -3584,6 +3586,7 @@ class RobotStatusPage(QWidget):
         quaternion_errors = data.get("quaternion_component_error")
         orientation_error = data.get("orientation_error_rad")
         alarm_rows = set()
+        position_alarm_candidates = []
         for row, field in enumerate(self.POSE_FIELDS):
             tv = target[row] if isinstance(target, list) and len(target) == 7 else None
             av = actual[row] if isinstance(actual, list) and len(actual) == 7 else None
@@ -3597,7 +3600,7 @@ class RobotStatusPage(QWidget):
                 if error is not None:
                     err_text += " mm"
                     if abs(error) > position_tolerance:
-                        alarm_rows.add(row)
+                        position_alarm_candidates.append((abs(error), row))
             else:
                 qerror = (
                     quaternion_errors[row - 3]
@@ -3609,8 +3612,12 @@ class RobotStatusPage(QWidget):
             self._set_cell(self.tcp_table, row, 2, self._fmt(av, 6))
             self._set_cell(self.tcp_table, row, 3, err_text)
 
-        # Geodesic orientation error is the authoritative tolerance test.
-        # Highlight the quaternion components with the largest signed deltas.
+        # Position tolerance is checked per axis; blink only the worst XYZ component.
+        if position_alarm_candidates:
+            alarm_rows.add(max(position_alarm_candidates)[1])
+
+        # Geodesic orientation error is authoritative; blink only the largest
+        # quaternion component when the orientation tolerance is exceeded.
         if (
             orientation_error is not None
             and abs(float(orientation_error)) > orientation_tolerance

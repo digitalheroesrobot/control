@@ -345,7 +345,7 @@ def read_terminal_wrapper_pid(pid_path):
     return read_terminal_pid(wrapper_path)
 
 
-def stop_terminal_wrapper(wrapper_pid, graceful_seconds=4.0):
+def stop_terminal_wrapper(wrapper_pid, graceful_seconds=7.0):
     """Ask the terminal wrapper to exit; its EXIT trap stops its child group."""
     if wrapper_pid is None or int(wrapper_pid) <= 1:
         return True
@@ -993,7 +993,7 @@ exit 0
         if can_pid:
             stop_terminal_process_group(can_pid, graceful_seconds=2.0)
         elif can_wrapper:
-            stop_terminal_wrapper(can_wrapper, graceful_seconds=3.0)
+            stop_terminal_wrapper(can_wrapper, graceful_seconds=7.0)
         if self.can_process is not None and (
             self.can_process.state() != QProcess.ProcessState.NotRunning
             or can_pid is not None or can_wrapper is not None
@@ -1016,7 +1016,7 @@ exit 0
             if pgid:
                 stop_terminal_process_group(pgid, graceful_seconds=3.0)
             elif wrapper_pid:
-                stop_terminal_wrapper(wrapper_pid, graceful_seconds=3.0)
+                stop_terminal_wrapper(wrapper_pid, graceful_seconds=7.0)
             try:
                 process.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
@@ -1435,7 +1435,7 @@ class RobotControlPage(PlaceholderPage):
                 os.kill(wrapper_pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        if attempt < 50:
+        if attempt < 80:
             QTimer.singleShot(
                 100, lambda attr=process_attribute, count=attempt + 1:
                     self._wait_for_process_group_and_stop(attr, count)
@@ -1517,15 +1517,21 @@ class RobotControlPage(PlaceholderPage):
         else:
             self.write_terminal(f"[{mode_name}] No valid process group remained to clean up.")
 
+        wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(process_attribute))
+        if wrapper_pid:
+            try:
+                os.kill(wrapper_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
         process = getattr(self, process_attribute)
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            # The process is the gnome-terminal --wait client. The actual ROS
-            # process group has already been stopped above; allow the wrapper
-            # shell to exit naturally so its terminal window closes cleanly.
-            process.waitForFinished(2500)
+            # This is the gnome-terminal --wait client, not the ROS process.
+            # Let the wrapper EXIT trap close its window after child cleanup.
+            process.waitForFinished(6000)
             if process.state() != QProcess.ProcessState.NotRunning:
                 process.terminate()
-                process.waitForFinished(1000)
+                process.waitForFinished(1500)
 
         pid_path = self._pid_files.get(process_attribute)
         if pid_path:
@@ -3064,11 +3070,20 @@ class MainWindow(QMainWindow):
         device_jobs = []
         if hasattr(self, "device_page"):
             device = self.device_page
-            if device.can_process is not None and device.can_process.state() != QProcess.ProcessState.NotRunning:
+            if (
+                (device.can_process is not None and device.can_process.state() != QProcess.ProcessState.NotRunning)
+                or read_terminal_wrapper_pid(device.can_pid_file) is not None
+            ):
                 device_jobs.append("CAN SETUP")
-            if device.motor_process is not None and device.motor_process.poll() is None:
+            if (
+                (device.motor_process is not None and device.motor_process.poll() is None)
+                or read_terminal_wrapper_pid(device.motor_pid_file) is not None
+            ):
                 device_jobs.append("MOTOR CALIBRATION")
-            if device.motor_manager_process is not None and device.motor_manager_process.poll() is None:
+            if (
+                (device.motor_manager_process is not None and device.motor_manager_process.poll() is None)
+                or read_terminal_wrapper_pid(device.motor_manager_pid_file) is not None
+            ):
                 device_jobs.append("MOTOR MANAGER")
 
         active = robot_jobs + device_jobs

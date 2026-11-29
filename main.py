@@ -2029,6 +2029,23 @@ class ParametersPage(QWidget):
         original_source = None
         source_backup = None
 
+        # The hardware C++ source contains one common default gain array,
+        # instantiated separately by both arm hardware components. Runtime
+        # values can differ per arm, but a single compiled default cannot.
+        for kind in ("kp", "kd"):
+            if any(
+                abs(a - b) > 1e-9
+                for a, b in zip(values["left"][kind], values["right"][kind])
+            ):
+                QMessageBox.warning(
+                    self, "Different Left / Right Defaults",
+                    "The current v10_simple_hardware.cpp source defines one shared KP/KD "
+                    "default array for both arm instances. BUILD CONFIG therefore requires "
+                    "matching LEFT and RIGHT values. You may still apply different values "
+                    "to the running arms using APPLY TO RUNNING HARDWARE."
+                )
+                return
+
         answer = QMessageBox.warning(
             self, "BUILD REAL ROBOT KP/KD CONFIGURATION",
             "This operation will:\n"

@@ -2684,9 +2684,9 @@ class RobotStatusPage(QWidget):
         # ros2 topic echo process has discovered the publisher.
         self._start_telemetry_reader()
 
-        # Blink only rows whose measured joint position is outside its
-        # configured physical range. The telemetry update determines which
-        # rows are faulty; this timer only alternates their visual warning.
+        # Blink the single worst joint-limit violation (actual feedback,
+        # planned endpoint, or full planned trajectory envelope). Telemetry
+        # selects the offending row; this timer only alternates its visual warning.
         self.joint_alarm_timer = QTimer(self)
         self.joint_alarm_timer.timeout.connect(self._blink_joint_limit_rows)
         self.joint_alarm_timer.start(450)

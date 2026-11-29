@@ -330,6 +330,19 @@ wait "$child_pid"
 command_status=$?
 child_pid=""
 printf '%s\\n' "$command_status" > "$EXIT_FILE"
+
+# Keep the window visible when the command could not be found. Otherwise
+# GNOME Terminal closes immediately and hides the only useful error message.
+if [[ "$command_status" -eq 127 ]]; then
+    printf '\\n\\n'
+    printf 'OPENARMX TERMINAL ERROR: command exited with status 127.\\n'
+    printf 'This normally means a command in the launch chain was not found.\\n'
+    printf 'Working directory: %s\\n' "$WORKING_DIRECTORY"
+    printf 'Requested command: %s\\n' "$RUN_COMMAND"
+    printf '\\nThe terminal will remain open so the error above can be read.\\n'
+    read -r -p 'Press Enter to close this diagnostic window...'
+fi
+
 exit "$command_status"
 """
     runner_path.write_text(script, encoding="utf-8")

@@ -1755,6 +1755,207 @@ class RobotControlPage(PlaceholderPage):
                 names.append(self._process_info(attr)[1])
         return names
 
+    def _external_robot_launch_pids(self):
+        """Find independently launched OpenArmX MoveIt/Servo launch roots."""
+        signatures = (
+            "run_bimanual_moveit_sim.sh",
+            "run_bimanual_moveit_with_can2.0.sh",
+            "left_servo.launch.py",
+        )
+        try:
+            result = subprocess.run(
+                ["ps", "-eo", "pid=,ppid=,args="],
+                capture_output=True, text=True, timeout=4, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"Cannot inspect existing robot launches: {exc}") from exc
+
+        parents = {}
+        roots = set()
+        for line in result.stdout.splitlines():
+            match = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)", line)
+            if not match:
+                continue
+            pid, ppid, args = int(match.group(1)), int(match.group(2)), match.group(3)
+            if pid <= 1 or pid == os.getpid():
+                continue
+            parents[pid] = ppid
+            if any(signature in args for signature in signatures):
+                # Confirm the command line belongs to this process, not a
+                # stale/truncated ps row or a shell's unrelated text.
+                try:
+                    cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(
+                        "utf-8", errors="replace"
+                    ).replace("\\x00", " ")
+                except OSError:
+                    continue
+                if any(signature in cmdline for signature in signatures):
+                    roots.add(pid)
+
+        # Include every descendant of a matched launch root: ros2 launch
+        # commonly exits before all of its ROS nodes have terminated.
+        selected = set(roots)
+        changed = True
+        while changed:
+            changed = False
+            for pid, ppid in parents.items():
+                if ppid in selected and pid not in selected:
+                    selected.add(pid)
+                    changed = True
+        return selected
+
+    def _terminate_pid_set(self, pids, label):
+        """Stop only the identified process tree: SIGINT, TERM, then KILL."""
+        remaining = {pid for pid in pids if pid > 1 and pid != os.getpid()}
+
+        def alive():
+            return {
+                pid for pid in remaining
+                if Path(f"/proc/{pid}").exists()
+            }
+
+        for sig, timeout in (
+            (signal.SIGINT, 5.0),
+            (signal.SIGTERM, 2.0),
+            (signal.SIGKILL, 1.0),
+        ):
+            for pid in tuple(alive()):
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    pass
+                except PermissionError as exc:
+                    self.write_terminal(
+                        f"[{label}] Cannot signal PID {pid}: {exc}", label
+                    )
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                QApplication.processEvents()
+                remaining = alive()
+                if not remaining:
+                    break
+                time.sleep(0.05)
+            if not remaining:
+                break
+
+        remaining = alive()
+        if remaining:
+            raise RuntimeError(
+                f"{label}: processes could not be fully terminated: "
+                + ", ".join(str(pid) for pid in sorted(remaining))
+            )
+        self.write_terminal(f"[{label}] Confirmed: all detected processes terminated.", label)
+
+    def _prepare_exclusive_robot_launch(self, requested_mode):
+        """Warn, completely stop existing Simulation/Real/Left Servo, then allow launch."""
+        managed = (
+            ("sim_process", "SIMULATION"),
+            ("real_process", "REAL ROBOT"),
+            ("servo_process", "LEFT SERVO"),
+        )
+        active_managed = []
+        for attr, label in managed:
+            process = getattr(self, attr)
+            pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+            wrapper = read_terminal_wrapper_pid(self._pid_files.get(attr))
+            if (
+                (process is not None and process.state() != QProcess.ProcessState.NotRunning)
+                or terminal_process_group_exists(pgid)
+                or wrapper is not None
+            ):
+                active_managed.append((attr, label))
+
+        external_pids = self._external_robot_launch_pids()
+        if not active_managed and not external_pids:
+            return True
+
+        details = [label for _, label in active_managed]
+        if external_pids:
+            details.append(f"EXTERNAL/ORPHANED ROBOT LAUNCH ({len(external_pids)} processes)")
+        answer = QMessageBox.warning(
+            self,
+            "EXISTING ROBOT SERVICE DETECTED",
+            f"Cannot start {requested_mode} while an OpenArmX Simulation, Real Robot, "
+            "or Left Servo launch is already active.\n\n"
+            "Detected:\n• " + "\n• ".join(details) +
+            "\n\nThe existing launch will be fully terminated (SIGINT → SIGTERM → SIGKILL), "
+            "including its remaining child processes. Then the requested launch will start.\n\n"
+            "Continue?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self.write_terminal(
+                f"[{requested_mode}] Startup cancelled; existing service was left untouched.",
+                requested_mode,
+            )
+            return False
+
+        try:
+            # First stop processes owned by this Control Station using their
+            # dedicated process groups, preserving the established ROS cleanup.
+            for attr, label in active_managed:
+                process = getattr(self, attr)
+                pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+                if pgid and terminal_process_group_exists(pgid):
+                    self._signal_process_group(pgid, signal.SIGINT, label)
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline and terminal_process_group_exists(pgid):
+                        QApplication.processEvents()
+                        time.sleep(0.05)
+                    if terminal_process_group_exists(pgid):
+                        self._signal_process_group(pgid, signal.SIGTERM, label)
+                        deadline = time.monotonic() + 2.0
+                        while time.monotonic() < deadline and terminal_process_group_exists(pgid):
+                            QApplication.processEvents()
+                            time.sleep(0.05)
+                    if terminal_process_group_exists(pgid):
+                        self._signal_process_group(pgid, signal.SIGKILL, label)
+                    if terminal_process_group_exists(pgid):
+                        raise RuntimeError(f"{label} process group {pgid} is still alive.")
+                if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+                    process.waitForFinished(1500)
+                    if process.state() != QProcess.ProcessState.NotRunning:
+                        process.kill()
+                        process.waitForFinished(1000)
+                self._process_groups.pop(attr, None)
+                self._stopping.discard(attr)
+                self._set_launch_button_state(attr, False)
+                self._process_info(attr)[0].setText("STATUS: STOPPED — READY FOR RESTART")
+
+            # Re-scan after managed cleanup, then stop any independent
+            # terminal/session launch and all of its descendants.
+            external_pids = self._external_robot_launch_pids()
+            if external_pids:
+                self._terminate_pid_set(external_pids, "EXISTING ROBOT SERVICE")
+
+            # Final verification is mandatory; never start alongside a survivor.
+            survivors = self._external_robot_launch_pids()
+            managed_survivors = [
+                label for attr, label in managed
+                if terminal_process_group_exists(
+                    self._read_process_group(attr) or self._process_groups.get(attr)
+                )
+            ]
+            if survivors or managed_survivors:
+                raise RuntimeError(
+                    "Existing robot service remains active; new launch was blocked."
+                )
+            self.write_terminal(
+                f"[{requested_mode}] Previous robot service fully stopped; starting requested mode.",
+                requested_mode,
+            )
+            return True
+        except Exception as exc:
+            QMessageBox.critical(
+                self, "ROBOT SERVICE SHUTDOWN FAILED",
+                f"The existing service could not be confirmed fully stopped.\n\n{exc}\n\n"
+                "The new launch has been blocked. Inspect the integrated terminal and "
+                "verify the robot/controller state before retrying."
+            )
+            self.write_terminal(f"[{requested_mode}] START BLOCKED: {exc}", requested_mode)
+            return False
+
     def start_backhome(self):
         if self.home_process is not None and self.home_process.state() != QProcess.ProcessState.NotRunning:
             self._stop_moveit("home_process")
@@ -1906,12 +2107,16 @@ class RobotControlPage(PlaceholderPage):
         )
 
     def start_simulation(self):
+        if not self._prepare_exclusive_robot_launch("SIMULATION"):
+            return
         self._launch_moveit(
             "run_bimanual_moveit_sim.sh", "sim_process",
             self.sim_status, "SIMULATION"
         )
 
     def start_left_servo(self):
+        if not self._prepare_exclusive_robot_launch("LEFT SERVO"):
+            return
         self._launch_moveit(
             None, "servo_process", self.servo_status, "LEFT SERVO",
             launch_command="ros2 launch openarmx_bimanual_moveit_config left_servo.launch.py",
@@ -1933,6 +2138,9 @@ class RobotControlPage(PlaceholderPage):
             QMessageBox.StandardButton.No
         )
         if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        if not self._prepare_exclusive_robot_launch("REAL ROBOT"):
             return
 
         self._launch_moveit(

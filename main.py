@@ -45,7 +45,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QScrollArea
 
 from PySide6.QtCore import Qt, QTimer, QProcess, QUrl
-from PySide6.QtGui import QDesktopServices, QTextCursor
+from PySide6.QtGui import QColor, QDesktopServices, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -2282,6 +2282,22 @@ class RobotStatusPage(QWidget):
         heading.setObjectName("Section")
         layout.addWidget(heading)
 
+        alert_panel = HUDPanel("ROBOT HEALTH / ACTIVE FAULTS")
+        self.health_banner = QLabel("WAITING FOR ROBOT TELEMETRY")
+        self.health_banner.setWordWrap(True)
+        self.health_banner.setMinimumHeight(42)
+        self.health_banner.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.health_details = QPlainTextEdit()
+        self.health_details.setReadOnly(True)
+        self.health_details.setMaximumHeight(112)
+        self.health_details.setPlaceholderText("No diagnostic information received yet.")
+        alert_panel.add_widget(self.health_banner)
+        alert_panel.add_widget(self.health_details)
+        layout.addWidget(alert_panel)
+        self._set_health_state("UNKNOWN", [
+            "Robot telemetry has not arrived yet. Start the CSV player to enable live diagnostics."
+        ])
+
         top = QHBoxLayout()
         self.telemetry_status = QLabel("PLAYER TELEMETRY: WAITING")
         self.telemetry_status.setObjectName("Value")
@@ -2498,6 +2514,26 @@ class RobotStatusPage(QWidget):
                 background-color: #00B978;
                 border-radius: 3px;
             }
+            QLabel#HealthCritical {
+                color: #FFFFFF; background-color: #A51D2D;
+                border: 2px solid #FF5968; border-radius: 5px;
+                padding: 8px; font-size: 14px; font-weight: bold;
+            }
+            QLabel#HealthWarning {
+                color: #171006; background-color: #F2A900;
+                border: 2px solid #FFD166; border-radius: 5px;
+                padding: 8px; font-size: 14px; font-weight: bold;
+            }
+            QLabel#HealthOK {
+                color: #071A12; background-color: #55F2A5;
+                border: 2px solid #00B978; border-radius: 5px;
+                padding: 8px; font-size: 14px; font-weight: bold;
+            }
+            QLabel#HealthUnknown {
+                color: #FFFFFF; background-color: #46535E;
+                border: 2px solid #82909B; border-radius: 5px;
+                padding: 8px; font-size: 14px; font-weight: bold;
+            }
             QPushButton {
                 background-color: #151D25;
                 color: #F4F7FA;
@@ -2649,18 +2685,152 @@ class RobotStatusPage(QWidget):
         states = data.get("joint_limit_state") or {}
         for row, name in enumerate(self.JOINT_NAMES):
             state = states.get(name) or {}
-            values = [
-                state.get("physical_lower_rad"), state.get("safe_lower_rad"),
-                state.get("actual_rad"), state.get("safe_upper_rad"),
-                state.get("physical_upper_rad")
-            ]
+            low = state.get("physical_lower_rad")
+            safe_low = state.get("safe_lower_rad")
+            actual = state.get("actual_rad")
+            safe_high = state.get("safe_upper_rad")
+            high = state.get("physical_upper_rad")
+            trajectory_min = state.get("trajectory_min_rad")
+            trajectory_max = state.get("trajectory_max_rad")
+            values = [low, safe_low, actual, safe_high, high]
             for col, value in enumerate(values, start=1):
                 self._set_cell(self.joint_limit_table, row, col, self._fmt(value, 5))
+                severity = "normal"
+                if col == 3 and actual is not None and low is not None and high is not None:
+                    if actual < low - 1e-6 or actual > high + 1e-6:
+                        severity = "critical"
+                    elif safe_low is not None and safe_high is not None and (
+                        actual < safe_low - 1e-6 or actual > safe_high + 1e-6
+                    ):
+                        severity = "warning"
+                self._color_cell(self.joint_limit_table, row, col, severity)
+
             within = state.get("actual_within_safe_range")
-            state_text = "IN SAFE RANGE" if within is True else (
-                "OUTSIDE SAFE" if within is False else "NO FEEDBACK"
+            if actual is None:
+                state_text, severity = "NO FEEDBACK", "warning"
+            elif low is not None and high is not None and (
+                actual < low - 1e-6 or actual > high + 1e-6
+            ):
+                state_text, severity = "PHYSICAL LIMIT EXCEEDED", "critical"
+            elif within is False:
+                state_text, severity = "OUTSIDE SAFE RANGE", "warning"
+            else:
+                state_text, severity = "IN SAFE RANGE", "normal"
+
+            trajectory_bad = (
+                (trajectory_min is not None and safe_low is not None and trajectory_min < safe_low - 1e-6)
+                or (trajectory_max is not None and safe_high is not None and trajectory_max > safe_high + 1e-6)
             )
+            if trajectory_bad:
+                state_text += " / PLAN OUTSIDE SAFE"
+                severity = "critical"
             self._set_cell(self.joint_limit_table, row, 6, state_text)
+            self._color_cell(self.joint_limit_table, row, 6, severity)
+
+    @staticmethod
+    def _color_cell(table, row, column, severity):
+        item = table.item(row, column)
+        if item is None:
+            return
+        palette = {
+            "critical": ("#65151F", "#FFFFFF"),
+            "warning": ("#5A410B", "#FFE3A3"),
+            "normal": ("#10251D", "#BDF8D7"),
+            "unknown": ("#202830", "#D5DEE6"),
+        }
+        background, foreground = palette.get(severity, palette["unknown"])
+        item.setBackground(QColor(background))
+        item.setForeground(QColor(foreground))
+
+    def _set_health_state(self, severity, messages):
+        styles = {
+            "CRITICAL": ("HealthCritical", "⛔ CRITICAL — ROBOT CONDITION REQUIRES ATTENTION"),
+            "WARNING": ("HealthWarning", "⚠ WARNING — CHECK ROBOT CONDITION"),
+            "OK": ("HealthOK", "✓ NORMAL — NO ACTIVE FAULTS DETECTED"),
+            "UNKNOWN": ("HealthUnknown", "● STATUS UNKNOWN — WAITING FOR VALID FEEDBACK"),
+        }
+        object_name, headline = styles.get(severity, styles["UNKNOWN"])
+        self.health_banner.setObjectName(object_name)
+        self.health_banner.setText(headline)
+        self.health_banner.style().unpolish(self.health_banner)
+        self.health_banner.style().polish(self.health_banner)
+        self.health_details.setPlainText("\n".join(messages) if messages else "No active issues.")
+
+    def _evaluate_robot_health(self, data):
+        critical, warnings = [], []
+        states = data.get("joint_limit_state") or {}
+        for name in self.JOINT_NAMES:
+            state = states.get(name) or {}
+            actual = state.get("actual_rad")
+            low, high = state.get("physical_lower_rad"), state.get("physical_upper_rad")
+            safe_low, safe_high = state.get("safe_lower_rad"), state.get("safe_upper_rad")
+            tmin, tmax = state.get("trajectory_min_rad"), state.get("trajectory_max_rad")
+            label = name.replace("openarmx_left_joint", "J")
+            if actual is None:
+                warnings.append(f"{label}: joint feedback missing; cannot verify its limit.")
+            elif low is not None and high is not None and (actual < low - 1e-6 or actual > high + 1e-6):
+                critical.append(
+                    f"{label}: ACTUAL {actual:.4f} rad is outside physical limits [{low:.4f}, {high:.4f}] rad. "
+                    "Stop motion and inspect the joint position and limit configuration."
+                )
+            elif state.get("actual_within_safe_range") is False:
+                warnings.append(
+                    f"{label}: actual {actual:.4f} rad is outside configured SAFE range "
+                    f"[{self._fmt(safe_low, 4)}, {self._fmt(safe_high, 4)}] rad."
+                )
+            if (
+                (tmin is not None and safe_low is not None and tmin < safe_low - 1e-6)
+                or (tmax is not None and safe_high is not None and tmax > safe_high + 1e-6)
+            ):
+                critical.append(
+                    f"{label}: planned trajectory [{self._fmt(tmin, 4)}, {self._fmt(tmax, 4)}] rad "
+                    f"exceeds safe range [{self._fmt(safe_low, 4)}, {self._fmt(safe_high, 4)}] rad. "
+                    "Do not execute until the trajectory or limits are corrected."
+                )
+
+        config = data.get("config") if isinstance(data.get("config"), dict) else {}
+        pe, oe = data.get("position_error_m"), data.get("orientation_error_rad")
+        pos_tol, ori_tol = config.get("position_tolerance"), config.get("orientation_tolerance")
+        if pe is not None and pos_tol is not None and pe > float(pos_tol):
+            warnings.append(
+                f"TCP position tracking error {pe * 1000.0:.2f} mm exceeds configured tolerance "
+                f"{float(pos_tol) * 1000.0:.2f} mm. Check servo tracking and target reachability."
+            )
+        if oe is not None and ori_tol is not None and oe > float(ori_tol):
+            warnings.append(
+                f"TCP orientation error {math.degrees(oe):.2f}° exceeds configured tolerance "
+                f"{math.degrees(float(ori_tol)):.2f}°. Check orientation tracking."
+            )
+
+        stage = str(data.get("stage") or "").strip()
+        stage_upper = stage.upper()
+        if any(token in stage_upper for token in ("ERROR", "FAILED", "FAILURE", "EXCEPTION", "FAULT", "ABORT")):
+            critical.append(
+                f"Player stage reports '{stage}'. Read the CSV SERVO PLAYER terminal for the detailed exception."
+            )
+        servo_status = data.get("servo_status")
+        if servo_status is None:
+            warnings.append("MoveIt Servo status has not been received; its safety state is unverified.")
+        elif int(servo_status) != 0:
+            warnings.append(
+                f"MoveIt Servo status code is {servo_status} (non-zero). "
+                "Inspect the Servo terminal and status-code definitions before continuing."
+            )
+
+        if critical:
+            self._set_health_state("CRITICAL", critical + warnings)
+        elif warnings:
+            self._set_health_state("WARNING", warnings)
+        elif states:
+            self._set_health_state("OK", [
+                "All reported joint positions are within their configured safe ranges.",
+                "No player failure stage or TCP tolerance violation was reported.",
+                "Telemetry checks do not guarantee collision-free or hardware-safe motion."
+            ])
+        else:
+            self._set_health_state("UNKNOWN", [
+                "Joint-limit telemetry is missing. Physical and safe limits cannot be verified."
+            ])
 
     @staticmethod
     def _configure_table(table):
@@ -2856,6 +3026,10 @@ class RobotStatusPage(QWidget):
             if age > 2.0:
                 self.telemetry_status.setText(f"TELEMETRY STALE  /  {age:.1f}s")
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
+                self._set_health_state("CRITICAL", [
+                    f"Robot telemetry has stopped updating ({age:.1f} seconds old).",
+                    "Live robot condition is unknown. Check the CSV player process, ROS topic connection, and robot feedback before continuing."
+                ])
             elif running:
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
 
@@ -2908,6 +3082,7 @@ class RobotStatusPage(QWidget):
         mode = "REAL EXECUTION" if data.get("execute_enabled") else "DRY RUN"
         self._update_config_display(data.get("config"), data.get("config_path"), runtime=True)
         self._update_joint_limit_table(data)
+        self._evaluate_robot_health(data)
         self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")
         self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
         self.stage_label.setText(f"STAGE: {stage}")

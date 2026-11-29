@@ -222,6 +222,49 @@ class HUDPanel(QFrame):
 # COMMON PLACEHOLDER
 # ============================================================
 
+class EmbeddedTerminal(QPlainTextEdit):
+    """Read-only terminal-style output panel embedded in the Control Station."""
+
+    def __init__(self, parent=None, max_blocks=3000):
+        super().__init__(parent)
+        self.setReadOnly(True)
+        self.setMaximumBlockCount(max_blocks)
+        self.setObjectName("EmbeddedTerminal")
+        self.setPlaceholderText("Process output will appear here...")
+        self.setStyleSheet(
+            "QPlainTextEdit { background:#05080C; color:#B9D4DF; "
+            "border:1px solid #20303D; font-family:monospace; font-size:11px; }"
+        )
+
+    def append_output(self, text):
+        if text:
+            self.moveCursor(self.textCursor().MoveOperation.End)
+            self.insertPlainText(str(text))
+            self.moveCursor(self.textCursor().MoveOperation.End)
+
+
+def start_embedded_command(parent, command, working_directory, terminal, title):
+    """Start a command in its own process group and stream output into the UI."""
+    process = QProcess(parent)
+    process.setWorkingDirectory(str(Path(working_directory).expanduser()))
+    process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+    process.readyReadStandardOutput.connect(
+        lambda p=process, t=terminal, n=title:
+            t.append_output(f"\\n[{n}] " + bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace"))
+    )
+    process.started.connect(lambda t=terminal, n=title: t.append_output(f"\\n===== {n}: STARTED (PID {process.processId()}) =====\\n"))
+    process.finished.connect(
+        lambda code, status, t=terminal, n=title:
+            t.append_output(f"\\n===== {n}: EXIT {code} / {status} =====\\n")
+    )
+    process.errorOccurred.connect(
+        lambda error, t=terminal, n=title:
+            t.append_output(f"\\n===== {n}: PROCESS ERROR {error} =====\\n")
+    )
+    process.start("setsid", ["bash", "-lc", str(command)])
+    return process
+
+
 class PlaceholderPage(QWidget):
 
     def __init__(self, title, description):
@@ -1216,33 +1259,35 @@ class RobotControlPage(PlaceholderPage):
 
         self.layout().insertLayout(2, grid)
 
-        # ROS commands now run in one dedicated external GNOME Terminal window
-        # per action. The Control Station keeps only status labels and process IDs.
-        self.write_terminal("ROBOT CONTROL PAGE READY — external terminal sessions enabled.")
+        terminal_panel = HUDPanel("INTEGRATED ROS TERMINAL")
+        self.terminal_output = EmbeddedTerminal(self)
+        self.terminal_output.setMinimumHeight(190)
+        terminal_panel.add_widget(self.terminal_output)
+        self.layout().addWidget(terminal_panel)
+
+        self.write_terminal("ROBOT CONTROL PAGE READY — integrated terminal enabled.")
 
     def write_terminal(self, message, mode_name=None):
         if message:
             prefix = f"[{mode_name}] " if mode_name else ""
-            print(f"{prefix}{message}", flush=True)
+            line = f"{prefix}{message}"
+            self.terminal_output.append_output(line + "\\n")
+            print(line, flush=True)
 
     def _read_process_group(self, process_attribute):
-        pid_path = self._pid_files.get(process_attribute)
-        pgid = read_terminal_pid(pid_path) if pid_path else None
-        if pgid:
-            self._process_groups[process_attribute] = pgid
-        return pgid
+        process = getattr(self, process_attribute, None)
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            pid = int(process.processId())
+            if pid > 1:
+                self._process_groups[process_attribute] = pid
+                return pid
+        return self._process_groups.get(process_attribute)
 
     def _record_process_group(self, process_attribute):
         pgid = self._read_process_group(process_attribute)
-        process = getattr(self, process_attribute)
         if pgid:
             _, mode_name = self._process_info(process_attribute)
-            self.write_terminal(f"Dedicated external terminal process group established: {pgid}.", mode_name)
-            return
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            QTimer.singleShot(
-                100, lambda attr=process_attribute: self._record_process_group(attr)
-            )
+            self.write_terminal(f"Managed process group established: {pgid}.", mode_name)
 
     def _process_info(self, process_attribute):
         mapping = {
@@ -1329,25 +1374,12 @@ class RobotControlPage(PlaceholderPage):
             f"exec {command_body}"
         )
 
-        try:
-            runner_path, pid_path, _ = create_terminal_runner(
-                process_attribute, command, launch_dir
-            )
-        except Exception as exc:
-            QMessageBox.critical(self, "External Terminal Unavailable", str(exc))
-            status_label.setText("STATUS: TERMINAL LAUNCH FAILED")
-            return
-
-        self._pid_files[process_attribute] = pid_path
         self._process_groups.pop(process_attribute, None)
+        self._pid_files.pop(process_attribute, None)
 
-        process = QProcess(self)
-        process.setProgram(shutil.which("gnome-terminal") or "gnome-terminal")
-        process.setArguments([
-            "--wait", f"--title=OPENARMX {mode_name}",
-            "--", "bash", str(runner_path)
-        ])
-        process.setWorkingDirectory(str(launch_dir))
+        process = start_embedded_command(
+            self, command, launch_dir, self.terminal_output, mode_name
+        )
         process.started.connect(
             lambda attr=process_attribute: self._record_process_group(attr)
         )
@@ -1361,8 +1393,7 @@ class RobotControlPage(PlaceholderPage):
         )
 
         setattr(self, process_attribute, process)
-        self.write_terminal(f"Opening a dedicated terminal window for {mode_name}.")
-        process.start()
+        self.write_terminal(f"Started {mode_name} inside the integrated terminal.")
         self._set_launch_button_state(process_attribute, True)
         status_label.setText("STATUS: OPENING TERMINAL...")
 
@@ -1756,14 +1787,13 @@ class RobotControlPage(PlaceholderPage):
                     except ProcessLookupError:
                         pass
 
-        # Wait for each --wait terminal client. Its window closes when the
-        # wrapper shell exits after the command process group is gone.
+        # Wait for managed command processes after their process groups were stopped.
         for attr in attributes:
             process = getattr(self, attr)
             if process is not None and process.state() != QProcess.ProcessState.NotRunning:
                 process.waitForFinished(2500)
                 if process.state() != QProcess.ProcessState.NotRunning:
-                    process.terminate()
+                    process.kill()
                     process.waitForFinished(1000)
 
             pgid = self._read_process_group(attr) or self._process_groups.get(attr)

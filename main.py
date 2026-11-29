@@ -24,11 +24,8 @@ import os
 import re
 import time
 
-# Isolate every ROS 2 process launched by this control station.
-# Domain 77 separates this application from other ROS domains, while
-# localhost-only discovery prevents ROS 2 traffic over network interfaces.
-os.environ["ROS_DOMAIN_ID"] = "77"
-os.environ["ROS_LOCALHOST_ONLY"] = "1"
+# Do not force ROS_DOMAIN_ID or ROS_LOCALHOST_ONLY.
+# ROS 2 processes inherit the user's normal ROS environment.
 
 import signal
 import shutil
@@ -2385,9 +2382,11 @@ class ParametersPage(QWidget):
             QMessageBox.critical(self, "Restore Failed", str(exc))
 
     def _ros_env(self):
+        # Preserve the normal environment without forcing a ROS domain or
+        # localhost-only mode. Remove stale inherited overrides as well.
         env = os.environ.copy()
-        env["ROS_DOMAIN_ID"] = "77"
-        env["ROS_LOCALHOST_ONLY"] = "1"
+        env.pop("ROS_DOMAIN_ID", None)
+        env.pop("ROS_LOCALHOST_ONLY", None)
         return env
 
     def _run_ros(self, args, timeout=8):

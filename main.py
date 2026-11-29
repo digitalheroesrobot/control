@@ -1145,19 +1145,34 @@ class RobotControlPage(PlaceholderPage):
 
         self.layout().insertLayout(2, grid)
 
-        terminal_panel = HUDPanel("INTEGRATED ROS TERMINAL")
-        self.terminal_output = EmbeddedTerminal(self)
-        self.terminal_output.setMinimumHeight(190)
-        terminal_panel.add_widget(self.terminal_output)
+        terminal_panel = HUDPanel("PROCESS TERMINALS  /  LIVE OUTPUT")
+        self.terminal_tabs = QTabWidget()
+        self.sim_terminal = EmbeddedTerminal(self)
+        self.robot_terminal = EmbeddedTerminal(self)
+        self.csv_terminal = EmbeddedTerminal(self)
+        for terminal in (self.sim_terminal, self.robot_terminal, self.csv_terminal):
+            terminal.setMinimumHeight(190)
+        self.terminal_tabs.addTab(self.sim_terminal, "SIMULATION")
+        self.terminal_tabs.addTab(self.robot_terminal, "REAL ROBOT / SERVO")
+        self.terminal_tabs.addTab(self.csv_terminal, "CSV SERVO PLAYER")
+        terminal_panel.add_widget(self.terminal_tabs)
         self.layout().insertWidget(3, terminal_panel)
 
-        self.write_terminal("ROBOT CONTROL PAGE READY — integrated terminal enabled.")
+        self.write_terminal("ROBOT CONTROL PAGE READY — three independent process terminals enabled.")
+
+    def _terminal_for_mode(self, mode_name=None):
+        name = str(mode_name or "").upper()
+        if "CSV" in name:
+            return self.csv_terminal
+        if "SIMULATION" in name:
+            return self.sim_terminal
+        return self.robot_terminal
 
     def write_terminal(self, message, mode_name=None):
         if message:
             prefix = f"[{mode_name}] " if mode_name else ""
             line = f"{prefix}{message}"
-            self.terminal_output.append_output(line + "\n")
+            self._terminal_for_mode(mode_name).append_output(line + "\n")
             print(line, flush=True)
 
     def _read_process_group(self, process_attribute):
@@ -1264,7 +1279,7 @@ class RobotControlPage(PlaceholderPage):
         self._pid_files.pop(process_attribute, None)
 
         process = start_embedded_command(
-            self, command, launch_dir, self.terminal_output, mode_name
+            self, command, launch_dir, self._terminal_for_mode(mode_name), mode_name
         )
         process.started.connect(
             lambda attr=process_attribute: self._record_process_group(attr)
@@ -1282,7 +1297,20 @@ class RobotControlPage(PlaceholderPage):
         self.write_terminal(f"Started {mode_name} inside the integrated terminal.")
         process.start("setsid", ["bash", "-lc", command])
         self._set_launch_button_state(process_attribute, True)
+        if process_attribute == "csv_process":
+            self._set_csv_controls_locked(True)
         status_label.setText("STATUS: OPENING TERMINAL...")
+
+    def _set_csv_controls_locked(self, locked):
+        # During CSV preview or execution, STOP & HOLD is the only enabled
+        # Robot Control command. Other processes cannot be launched or toggled.
+        for button in (
+            self.sim_button, self.real_button, self.servo_button,
+            self.home_button, self.csv_dry_button, self.csv_execute_button
+        ):
+            button.setEnabled(not locked)
+        self.csv_stop_button.setEnabled(bool(locked))
+        self.csv_stop_button.setText("STOP & HOLD")
 
     def _set_launch_button_state(self, process_attribute, running):
         if process_attribute == "sim_process":
@@ -1295,17 +1323,11 @@ class RobotControlPage(PlaceholderPage):
             self.home_button.setText("STOP BACK HOME" if running else "BACK HOME — LEFT ARM")
         elif process_attribute == "csv_process":
             if running:
-                self.csv_dry_button.setEnabled(False)
-                self.csv_execute_button.setEnabled(False)
-                self.csv_stop_button.setText("STOP & HOLD")
-                self.csv_stop_button.setEnabled(True)
+                self._set_csv_controls_locked(True)
             else:
                 self.csv_dry_button.setText("START DRY RUN")
                 self.csv_execute_button.setText("EXECUTE ON ROBOT")
-                self.csv_dry_button.setEnabled(True)
-                self.csv_execute_button.setEnabled(True)
-                self.csv_stop_button.setText("STOP & HOLD")
-                self.csv_stop_button.setEnabled(False)
+                self._set_csv_controls_locked(False)
 
     def _signal_process_group(self, pgid, sig, mode_name):
         # Never allow killpg(0, ...) or killpg(1, ...): those are not a
@@ -1496,6 +1518,7 @@ class RobotControlPage(PlaceholderPage):
         self._set_launch_button_state(process_attribute, False)
         if process_attribute == "csv_process":
             self._active_csv_mode = None
+            self._set_csv_controls_locked(False)
         button = self._process_button(process_attribute)
         button.setEnabled(process_attribute != "csv_process")
         status_label.setText("STATUS: STOPPED — PROCESS GROUP CLEANED")
@@ -1537,6 +1560,9 @@ class RobotControlPage(PlaceholderPage):
             )
         else:
             self._set_launch_button_state(process_attribute, False)
+            if process_attribute == "csv_process":
+                self._active_csv_mode = None
+                self._set_csv_controls_locked(False)
             status_label.setText(f"STATUS: EXITED (CODE {exit_code})")
 
     def _cleanup_after_natural_exit(self, process_attribute, pgid):
@@ -2041,8 +2067,9 @@ class RobotStatusPage(QWidget):
         self.player_was_running = False
         self.telemetry_process = QProcess(self)
         self.telemetry_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.telemetry_process.readyReadStandardOutput.connect(self._read_telemetry)
-        self.telemetry_process.errorOccurred.connect(self._telemetry_error)
+        # Telemetry is polled from the page timer rather than handled in a
+        # QProcess readyRead callback. This avoids re-entrant PySide6 wrapper
+        # destruction while the status widgets are being updated.
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -2297,7 +2324,7 @@ class RobotStatusPage(QWidget):
             self.config_summary.setText(f"CONFIGURATION ERROR: {exc}")
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
-        self.monitor_timer.start(500)
+        self.monitor_timer.start(100)
 
     @classmethod
     def _validate_player_config(cls, config):
@@ -2521,6 +2548,10 @@ class RobotStatusPage(QWidget):
             self.csv_summary.setText(f"CSV LOAD ERROR: {exc}")
 
     def _monitor_player(self):
+        # Read and parse telemetry on the GUI timer's normal event-loop turn.
+        # Do not mutate Qt widgets from QProcess readyRead callbacks.
+        if self.telemetry_process.state() != QProcess.ProcessState.NotRunning:
+            self._read_telemetry()
         player = self.robot_control_page.csv_process if self.robot_control_page else None
         running = player is not None and player.state() != QProcess.ProcessState.NotRunning
         if running and not self.player_was_running:
@@ -2557,8 +2588,17 @@ class RobotStatusPage(QWidget):
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
 
     def _read_telemetry(self):
-        data = bytes(self.telemetry_process.readAllStandardOutput()).decode("utf-8", errors="replace")
-        self.telemetry_buffer += data
+        try:
+            raw = self.telemetry_process.readAllStandardOutput()
+            data = bytes(raw).decode("utf-8", errors="replace")
+        except (RuntimeError, TypeError, ValueError):
+            return
+        if data:
+            self.telemetry_buffer += data
+        # Bound memory if ros2 topic echo emits non-JSON diagnostics without
+        # line breaks for an extended period.
+        if len(self.telemetry_buffer) > 2_000_000:
+            self.telemetry_buffer = self.telemetry_buffer[-500_000:]
         while "\n" in self.telemetry_buffer:
             line, self.telemetry_buffer = self.telemetry_buffer.split("\n", 1)
             line = line.strip()
@@ -2570,11 +2610,18 @@ class RobotStatusPage(QWidget):
                 continue
             try:
                 payload = json.loads(line[json_start:json_end + 1])
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 continue
             if isinstance(payload, dict) and "stage" in payload:
                 self.last_telemetry = payload
-                self.update_telemetry(payload)
+                try:
+                    self.update_telemetry(payload)
+                except Exception as exc:
+                    # A malformed optional telemetry field must never terminate
+                    # the entire Robot Control Station.
+                    self.telemetry_status.setText(f"TELEMETRY DATA ERROR: {exc}")
+                    self.telemetry_status.setStyleSheet(f"color: {COLORS['orange']};")
+                    print(f"[ROBOT STATUS] TELEMETRY UPDATE ERROR: {exc}", flush=True)
 
     def _telemetry_error(self, error):
         self.telemetry_status.setText(f"TELEMETRY PROCESS ERROR: {error}")

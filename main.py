@@ -43,7 +43,7 @@ from pathlib import Path
 from PySide6.QtWidgets import QScrollArea
 
 from PySide6.QtCore import Qt, QTimer, QProcess, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -238,9 +238,9 @@ class EmbeddedTerminal(QPlainTextEdit):
 
     def append_output(self, text):
         if text:
-            self.moveCursor(self.textCursor().MoveOperation.End)
+            self.moveCursor(QTextCursor.MoveOperation.End)
             self.insertPlainText(str(text))
-            self.moveCursor(self.textCursor().MoveOperation.End)
+            self.moveCursor(QTextCursor.MoveOperation.End)
 
 
 def start_embedded_command(parent, command, working_directory, terminal, title):
@@ -2994,21 +2994,28 @@ class ParametersPage(QWidget):
 
     def shutdown_all(self):
         process = self.build_process
-        pgid = read_terminal_pid(self.build_pid_file) if self.build_pid_file else None
-        wrapper_pid = read_terminal_wrapper_pid(self.build_pid_file)
-        if process is None and not pgid and not wrapper_pid:
+        if process is None:
             return
-        if pgid:
-            stop_terminal_process_group(pgid, graceful_seconds=5.0)
-        elif wrapper_pid:
-            stop_terminal_wrapper(wrapper_pid, graceful_seconds=7.0)
-        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            process.waitForFinished(8000)
-            if process.state() != QProcess.ProcessState.NotRunning:
-                process.terminate()
-                process.waitForFinished(1500)
-        if self.build_pid_file:
-            Path(self.build_pid_file).unlink(missing_ok=True)
+        if process.state() != QProcess.ProcessState.NotRunning:
+            pgid = int(process.processId())
+            if pgid > 1:
+                try:
+                    os.killpg(pgid, signal.SIGINT)
+                except ProcessLookupError:
+                    pass
+            if not process.waitForFinished(8000):
+                if pgid > 1:
+                    try:
+                        os.killpg(pgid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                if not process.waitForFinished(2000):
+                    if pgid > 1:
+                        try:
+                            os.killpg(pgid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    process.waitForFinished(1000)
         self.build_process = None
 
     def restart_real_robot_and_verify(self):

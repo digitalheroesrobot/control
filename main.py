@@ -1019,6 +1019,10 @@ class RobotControlPage(PlaceholderPage):
         self._pid_files = {}
         self._stopping = set()
         self._closing = False
+        # The MainWindow connects this callback to the Robot Status tab.
+        # CSV preview and real execution both switch to live telemetry as soon
+        # as the player process starts.
+        self.on_status_requested = None
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -1301,6 +1305,14 @@ class RobotControlPage(PlaceholderPage):
         self._set_launch_button_state(process_attribute, True)
         if process_attribute == "csv_process":
             self._set_csv_controls_locked(True)
+            if callable(self.on_status_requested):
+                try:
+                    self.on_status_requested()
+                except Exception as exc:
+                    self.write_terminal(
+                        f"Could not open Robot Status automatically: {exc}",
+                        mode_name
+                    )
         status_label.setText("STATUS: OPENING TERMINAL...")
 
     def _set_csv_controls_locked(self, locked):
@@ -3466,6 +3478,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.device_page, "01  DEVICE CONNECTION")
         self.tabs.addTab(self.robot_control_page, "02  ROBOT CONTROL")
         self.robot_status_page = RobotStatusPage(self.robot_control_page)
+        self.robot_control_page.on_status_requested = (
+            lambda: self.tabs.setCurrentWidget(self.robot_status_page)
+        )
         self.tabs.addTab(self.robot_status_page, "03  ROBOT STATUS")
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
 

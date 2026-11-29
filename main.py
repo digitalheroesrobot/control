@@ -633,19 +633,18 @@ class DevicePage(QWidget):
             self.write_terminal("ERROR: motor_calibration.py was not found.")
             return
 
-        if self.motor_process is not None and self.motor_process.poll() is None:
+        if self.motor_process is not None and self.motor_process.state() != QProcess.ProcessState.NotRunning:
             self.write_terminal("Motor calibration dashboard is already running.")
             return
 
         try:
-            self.motor_process, self.motor_pid_file, _ = start_terminal_popen(
-                "OPENARMX MOTOR CALIBRATION",
-                f"exec {shlex.quote(sys.executable)} {shlex.quote(str(script_path))}",
-                script_path.parent,
-                "motor_calibration",
+            command = f"exec {shlex.quote(sys.executable)} {shlex.quote(str(script_path))}"
+            self.motor_process = start_embedded_command(
+                self, command, script_path.parent, self.terminal_output, "MOTOR CALIBRATION"
             )
+            self.motor_process.start("setsid", ["bash", "-lc", command])
             self.write_terminal(
-                f"Motor calibration dashboard launched in its own terminal (PID {self.motor_process.pid})."
+                f"Motor calibration dashboard launched as a managed child process (PID {self.motor_process.processId()})."
             )
         except Exception as exc:
             self.write_terminal(f"ERROR launching motor calibration dashboard: {exc}")
@@ -678,19 +677,18 @@ class DevicePage(QWidget):
             self.write_terminal(f"ERROR: GUI_MultiRobot.py not found: {script_path}")
             return
 
-        if self.motor_manager_process is not None and self.motor_manager_process.poll() is None:
+        if self.motor_manager_process is not None and self.motor_manager_process.state() != QProcess.ProcessState.NotRunning:
             self.write_terminal("Motor Manager is already running.")
             return
 
         try:
-            self.motor_manager_process, self.motor_manager_pid_file, _ = start_terminal_popen(
-                "OPENARMX MOTOR MANAGER",
-                f"unset PYTHONPATH && exec {shlex.quote(str(python_exe))} {shlex.quote(str(script_path))}",
-                manager_dir,
-                "motor_manager",
+            command = f"unset PYTHONPATH && exec {shlex.quote(str(python_exe))} {shlex.quote(str(script_path))}"
+            self.motor_manager_process = start_embedded_command(
+                self, command, manager_dir, self.terminal_output, "MOTOR MANAGER"
             )
+            self.motor_manager_process.start("setsid", ["bash", "-lc", command])
             self.write_terminal(
-                f"Motor Manager launched in its own terminal (PID {self.motor_manager_process.pid})."
+                f"Motor Manager launched as a managed child process (PID {self.motor_manager_process.processId()})."
             )
         except Exception as exc:
             self.write_terminal(f"ERROR launching Motor Manager: {exc}")
@@ -1077,29 +1075,28 @@ exit 0
                 self.can_process.kill()
                 self.can_process.waitForFinished(1500)
 
-        for process, pid_file in (
-            (self.motor_process, self.motor_pid_file),
-            (self.motor_manager_process, self.motor_manager_pid_file),
-        ):
-            if process is None:
+        for process in (self.motor_process, self.motor_manager_process):
+            if process is None or process.state() == QProcess.ProcessState.NotRunning:
                 continue
-            pgid = read_terminal_pid(pid_file) if pid_file else None
-            wrapper_pid = read_terminal_wrapper_pid(pid_file)
-            if process.poll() is not None and not pgid and not wrapper_pid:
-                continue
-            if pgid:
-                stop_terminal_process_group(pgid, graceful_seconds=3.0)
-            elif wrapper_pid:
-                stop_terminal_wrapper(wrapper_pid, graceful_seconds=7.0)
-            try:
-                process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                process.terminate()
+            pgid = int(process.processId())
+            if pgid > 1:
                 try:
-                    process.wait(timeout=1.5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=1.0)
+                    os.killpg(pgid, signal.SIGINT)
+                except ProcessLookupError:
+                    pass
+            if not process.waitForFinished(5000):
+                if pgid > 1:
+                    try:
+                        os.killpg(pgid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                if not process.waitForFinished(1500):
+                    if pgid > 1:
+                        try:
+                            os.killpg(pgid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    process.waitForFinished(1000)
 
 
 
@@ -3322,12 +3319,12 @@ class MainWindow(QMainWindow):
             ):
                 device_jobs.append("CAN SETUP")
             if (
-                (device.motor_process is not None and device.motor_process.poll() is None)
+                (device.motor_process is not None and device.motor_process.state() != QProcess.ProcessState.NotRunning)
                 or read_terminal_wrapper_pid(device.motor_pid_file) is not None
             ):
                 device_jobs.append("MOTOR CALIBRATION")
             if (
-                (device.motor_manager_process is not None and device.motor_manager_process.poll() is None)
+                (device.motor_manager_process is not None and device.motor_manager_process.state() != QProcess.ProcessState.NotRunning)
                 or read_terminal_wrapper_pid(device.motor_manager_pid_file) is not None
             ):
                 device_jobs.append("MOTOR MANAGER")

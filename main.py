@@ -310,7 +310,7 @@ cleanup() {{
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-printf '%s\\n' "$" > "$WRAPPER_PID_FILE"
+printf '%s\\n' "$BASHPID" > "$WRAPPER_PID_FILE"
 
 cd "$WORKING_DIRECTORY" || exit 120
 setsid bash -lc "$RUN_COMMAND" &

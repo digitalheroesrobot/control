@@ -3128,10 +3128,6 @@ class RobotStatusPage(QWidget):
             for row in range(table.rowCount()):
                 for column in range(1, table.columnCount()):
                     self._set_cell(table, row, column, "--")
-        for row in range(self.joint_limit_table.rowCount()):
-            for column in range(1, self.joint_limit_table.columnCount()):
-                self._set_cell(self.joint_limit_table, row, column, "--")
-                self._color_cell(self.joint_limit_table, row, column, "unknown")
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
         self.joint_row_severity = {}
@@ -3144,6 +3140,7 @@ class RobotStatusPage(QWidget):
         self.tcp_alarm_rows = set()
         self.tcp_alarm_phase = False
         self._render_tcp_alarm_rows()
+        self.servo_display_snapshot = None
         self.last_followed_waypoint_row = -1
         for row in range(self.servo_result_table.rowCount()):
             for column in range(1, self.servo_result_table.columnCount()):

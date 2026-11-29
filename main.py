@@ -2287,6 +2287,10 @@ class RobotStatusPage(QWidget):
         Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
         / "scene" / "scripts" / "openarmx_csv_servo_player_config.json"
     )
+    FAULT_HISTORY_PATH = (
+        Path.home() / ".local" / "state" / "openarmx_control_station"
+        / "fault_history.jsonl"
+    )
     JOINT_NAMES = [f"openarmx_left_joint{i}" for i in range(1, 8)]
     POSE_FIELDS = ("x", "y", "z", "qx", "qy", "qz", "qw")
     DEFAULT_PLAYER_CONFIG = {
@@ -2321,6 +2325,8 @@ class RobotStatusPage(QWidget):
         self.last_telemetry = None
         self.player_was_running = False
         self.telemetry_session_started_at = 0.0
+        self.telemetry_reader_retry_at = 0.0
+        self.session_fault_recorded = False
         # Use a plain subprocess reader thread for ROS telemetry. The worker
         # only transfers text lines through a thread-safe queue; all Qt widget
         # updates remain on the GUI thread's QTimer.
@@ -2461,6 +2467,14 @@ class RobotStatusPage(QWidget):
         self.detail_text.setMaximumHeight(150)
         self.detail_text.setPlaceholderText("Waiting for CSV Servo Player telemetry...")
         detail_panel.add_widget(self.detail_text)
+        history_row = QHBoxLayout()
+        self.fault_history_button = QPushButton("VIEW PERSISTENT ERROR HISTORY")
+        self.fault_history_button.clicked.connect(self.show_fault_history)
+        history_row.addWidget(self.fault_history_button)
+        self.fault_history_count = QLabel("SAVED FAULTS: 0")
+        self.fault_history_count.setObjectName("Dim")
+        history_row.addWidget(self.fault_history_count, 1)
+        detail_panel.add_layout(history_row)
         live_grid.addWidget(detail_panel, 1, 1)
 
         limit_panel = HUDPanel("JOINT PHYSICAL / SAFE LIMIT MONITOR  /  RAD")
@@ -2628,6 +2642,10 @@ class RobotStatusPage(QWidget):
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(100)
+        # Keep one ROS topic subscriber alive across player exits/restarts.
+        # This prevents a fast-failing player from exiting before a new
+        # ros2 topic echo process has discovered the publisher.
+        self._start_telemetry_reader()
 
         # Blink only rows whose measured joint position is outside its
         # configured physical range. The telemetry update determines which
@@ -3075,13 +3093,15 @@ class RobotStatusPage(QWidget):
         """Reset all status/progress state for every newly launched CSV run."""
         # Stop any previous topic echo first. A new player run must get a fresh
         # subscriber and must never consume queued output from the previous run.
-        self._stop_telemetry_reader()
+        # Keep the subscriber alive across sessions; only discard queued
+        # samples so a new run can receive its first message immediately.
         while True:
             try:
                 self.telemetry_queue.get_nowait()
             except queue.Empty:
                 break
 
+        self.session_fault_recorded = False
         self.telemetry_session_started_at = time.time()
         self.last_telemetry = None
         self.telemetry_buffer = ""
@@ -3109,15 +3129,16 @@ class RobotStatusPage(QWidget):
                 self._set_cell(self.joint_limit_table, row, column, "--")
                 self._color_cell(self.joint_limit_table, row, column, "unknown")
         self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
-
-        # Start the fresh subscriber immediately for this session instead of
-        # waiting for the next GUI polling tick. This avoids missing the
-        # player's first telemetry messages after BACK HOME -> EXECUTE.
-        self._start_telemetry_reader()
+        self.detail_text.setPlainText(
+            "NEW CSV SESSION\nPrevious live error display cleared. "
+            "Persistent ERROR HISTORY is retained."
+        )
 
     def _start_telemetry_reader(self):
         existing = self.telemetry_process
         if existing is not None and existing.poll() is None:
+            return
+        if time.monotonic() < self.telemetry_reader_retry_at:
             return
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -3134,6 +3155,7 @@ class RobotStatusPage(QWidget):
                 start_new_session=True,
             )
         except OSError as exc:
+            self.telemetry_reader_retry_at = time.monotonic() + 2.0
             self.telemetry_status.setText(f"TELEMETRY START ERROR: {exc}")
             self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
             return
@@ -3165,6 +3187,7 @@ class RobotStatusPage(QWidget):
             daemon=True,
         )
         self.telemetry_thread.start()
+        self.telemetry_reader_retry_at = 0.0
 
     def _stop_telemetry_reader(self):
         process = self.telemetry_process
@@ -3219,11 +3242,15 @@ class RobotStatusPage(QWidget):
             self.telemetry_process is not None
             and self.telemetry_process.poll() is None
         )
-        if running and not echo_running:
+        if not echo_running:
+            # Reconnect with a short backoff even when the player has already
+            # exited: its final ERROR snapshot may still be waiting on DDS.
+            self.telemetry_reader_retry_at = max(
+                self.telemetry_reader_retry_at, time.monotonic() + 0.5
+            )
             self._start_telemetry_reader()
-            self.telemetry_status.setText("PLAYER RUNNING  /  CONNECTING TELEMETRY")
-        elif not running and echo_running:
-            self._stop_telemetry_reader()
+            if running:
+                self.telemetry_status.setText("PLAYER RUNNING  /  CONNECTING TELEMETRY")
         if not running and self.last_telemetry is None:
             self.telemetry_status.setText("PLAYER TELEMETRY: WAITING FOR CSV PLAYER")
 
@@ -3442,6 +3469,9 @@ class RobotStatusPage(QWidget):
             value = angular[row] if len(angular) > row else None
             self._set_cell(self.correction_table, row + 3, 1, self._fmt(math.degrees(value) if value is not None else None, 3))
 
+        fault = data.get("fault") if isinstance(data.get("fault"), dict) else None
+        if fault and not self.session_fault_recorded:
+            self.session_fault_recorded = True
         details = [
             f"CSV: {data.get('csv_path', '--')}",
             f"CONFIG: {data.get('config_path', self.config_path)}",
@@ -3454,8 +3484,10 @@ class RobotStatusPage(QWidget):
             "TCP POSITION ERROR: Euclidean target-to-actual distance; XYZ row errors are shown in mm.",
             "TCP ORIENTATION ERROR: quaternion geodesic angle; qx/qy/qz/qw rows show component differences."
         ]
-        fault = data.get("fault") if isinstance(data.get("fault"), dict) else None
         if fault:
+            self.fault_history_count.setText(
+                f"SAVED FAULTS: {self.FAULT_HISTORY_PATH.read_text(encoding='utf-8').count(chr(10)) if self.FAULT_HISTORY_PATH.is_file() else 0}"
+            )
             details.extend([
                 "",
                 "========== FAILURE DIAGNOSTICS ==========",
@@ -3490,6 +3522,65 @@ class RobotStatusPage(QWidget):
                 self.waypoint_table.scrollToItem(
                     item, QAbstractItemView.ScrollHint.PositionAtCenter
                 )
+
+    def show_fault_history(self):
+        path = self.FAULT_HISTORY_PATH
+        records = []
+        if path.is_file():
+            try:
+                with path.open("r", encoding="utf-8") as stream:
+                    for line in stream:
+                        try:
+                            item = json.loads(line)
+                            if isinstance(item, dict):
+                                records.append(item)
+                        except (json.JSONDecodeError, TypeError):
+                            continue
+            except OSError as exc:
+                QMessageBox.critical(self, "Error History Read Failed", str(exc))
+                return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("OPENARMX — PERSISTENT ERROR HISTORY")
+        dialog.resize(1050, 720)
+        layout = QVBoxLayout(dialog)
+        viewer = QPlainTextEdit(dialog)
+        viewer.setReadOnly(True)
+        viewer.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        if not records:
+            viewer.setPlainText("NO SAVED ERROR RECORDS")
+        else:
+            blocks = []
+            for index, item in enumerate(records, start=1):
+                stamp = item.get("timestamp")
+                when = datetime.fromtimestamp(float(stamp)).astimezone().isoformat(
+                    timespec="seconds"
+                ) if stamp else "TIME UNKNOWN"
+                fault = item.get("fault") or {}
+                blocks.append(
+                    f"========== FAULT {index} / {len(records)} ==========\\n"
+                    f"TIME: {when}\\n"
+                    f"STAGE: {item.get('stage', '--')}\\n"
+                    f"MODE: {'REAL EXECUTION' if item.get('execute_enabled') else 'DRY RUN'}\\n"
+                    f"CSV: {item.get('csv_path', '--')}\\n"
+                    f"ERROR: {item.get('last_error') or fault.get('message', '--')}\\n"
+                    f"FAULT TYPE: {fault.get('type', '--')}\\n"
+                    f"FAULT DETAILS: {json.dumps(fault, ensure_ascii=False, indent=2)}\\n"
+                    f"JOINT ACTUAL: {json.dumps(item.get('joint_actual_rad') or {}, ensure_ascii=False)}\\n"
+                    f"JOINT TARGET: {json.dumps(item.get('joint_target_rad') or {}, ensure_ascii=False)}\\n"
+                    f"JOINT ERROR: {json.dumps(item.get('joint_error_rad') or {}, ensure_ascii=False)}\\n"
+                    f"JOINT LIMIT STATE: {json.dumps(item.get('joint_limit_state') or {}, ensure_ascii=False)}\\n"
+                    f"TARGET TCP: {json.dumps(item.get('target_pose'), ensure_ascii=False)}\\n"
+                    f"ACTUAL TCP: {json.dumps(item.get('actual_pose'), ensure_ascii=False)}\\n"
+                    f"POSITION ERROR (m): {item.get('position_error_m')}\\n"
+                    f"ORIENTATION ERROR (rad): {item.get('orientation_error_rad')}\\n"
+                )
+            viewer.setPlainText("\\n".join(blocks))
+        layout.addWidget(viewer, 1)
+        close_button = QPushButton("CLOSE")
+        close_button.clicked.connect(dialog.accept)
+        layout.addWidget(close_button)
+        dialog.exec()
 
     def shutdown(self):
         if hasattr(self, "monitor_timer"):

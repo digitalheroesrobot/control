@@ -216,6 +216,7 @@ class HUDPanel(QFrame):
 
         heading = QLabel(title)
         heading.setObjectName("Section")
+        self.heading = heading
         self.layout.addWidget(heading)
 
     def add_widget(self, widget):
@@ -2327,6 +2328,9 @@ class RobotStatusPage(QWidget):
         self.telemetry_session_started_at = 0.0
         self.telemetry_reader_retry_at = 0.0
         self.session_fault_recorded = False
+        self.tcp_alarm_rows = set()
+        self.tcp_alarm_phase = False
+        self.last_followed_waypoint_row = -1
         # Use a plain subprocess reader thread for ROS telemetry. The worker
         # only transfers text lines through a thread-safe queue; all Qt widget
         # updates remain on the GUI thread's QTimer.
@@ -2433,9 +2437,10 @@ class RobotStatusPage(QWidget):
         joint_panel.add_widget(self.joint_table)
         live_grid.addWidget(joint_panel, 0, 0)
 
-        tcp_panel = HUDPanel("TCP TARGET  /  ACTUAL  /  ERROR")
+        tcp_panel = HUDPanel("WAYPOINT -- / --")
+        self.tcp_panel = tcp_panel
         self.tcp_table = QTableWidget(7, 4)
-        self.tcp_table.setHorizontalHeaderLabels(["AXIS", "TARGET", "ACTUAL", "ERROR"])
+        self.tcp_table.setHorizontalHeaderLabels(["POSITION", "TARGET", "ACTUAL", "ERROR"])
         self._configure_table(self.tcp_table)
         for row, field in enumerate(self.POSE_FIELDS):
             self.tcp_table.setItem(row, 0, QTableWidgetItem(field))
@@ -2459,6 +2464,19 @@ class RobotStatusPage(QWidget):
             self.correction_table.setItem(row, 0, QTableWidgetItem(name))
             self.correction_table.setItem(row, 1, QTableWidgetItem("--"))
         correction_panel.add_widget(self.correction_table)
+        servo_result_label = QLabel("POST-SERVO TCP POSE / CHANGE")
+        servo_result_label.setObjectName("Dim")
+        correction_panel.add_widget(servo_result_label)
+        self.servo_result_table = QTableWidget(7, 4)
+        self.servo_result_table.setHorizontalHeaderLabels(
+            ["POSITION", "BEFORE", "AFTER", "DELTA"]
+        )
+        self._configure_table(self.servo_result_table)
+        for row, field in enumerate(self.POSE_FIELDS):
+            self.servo_result_table.setItem(row, 0, QTableWidgetItem(field))
+            for column in range(1, 4):
+                self.servo_result_table.setItem(row, column, QTableWidgetItem("--"))
+        correction_panel.add_widget(self.servo_result_table)
         live_grid.addWidget(correction_panel, 1, 0)
 
         detail_panel = HUDPanel("PLAYER / FEEDBACK DETAILS")
@@ -2519,6 +2537,9 @@ class RobotStatusPage(QWidget):
         )
         self._configure_table(self.waypoint_table)
         self.waypoint_table.setMinimumHeight(340)
+        self.waypoint_table.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerItem
+        )
         csv_panel.add_widget(self.waypoint_table)
         self.csv_summary = QLabel("CSV NOT LOADED")
         self.csv_summary.setObjectName("Dim")
@@ -2852,10 +2873,39 @@ class RobotStatusPage(QWidget):
             self._color_cell(self.joint_limit_table, row, 6, severity)
 
     def _blink_joint_limit_rows(self):
-        if not self.joint_alarm_rows:
+        if not self.joint_alarm_rows and not self.tcp_alarm_rows:
             return
         self.joint_alarm_phase = not self.joint_alarm_phase
+        self.tcp_alarm_phase = self.joint_alarm_phase
         self._render_joint_alarm_rows()
+        self._render_tcp_alarm_rows()
+
+    def _render_tcp_alarm_rows(self):
+        for row in range(self.tcp_table.rowCount()):
+            for column in range(1, self.tcp_table.columnCount()):
+                item = self.tcp_table.item(row, column)
+                if item is None:
+                    continue
+                if row in self.tcp_alarm_rows:
+                    background = "#E00020" if self.tcp_alarm_phase else "#30070D"
+                    item.setBackground(QColor(background))
+                    item.setForeground(QColor("#FFFFFF"))
+                elif column == 3:
+                    try:
+                        value = float(item.text().split()[0])
+                    except (ValueError, IndexError):
+                        self._color_cell(self.tcp_table, row, column, "unknown")
+                    else:
+                        if abs(value) < 1e-12:
+                            self._color_cell(self.tcp_table, row, column, "normal")
+                        elif value > 0.0:
+                            item.setBackground(QColor("#4A2D0A"))
+                            item.setForeground(QColor("#FFC36B"))
+                        else:
+                            item.setBackground(QColor("#102E49"))
+                            item.setForeground(QColor("#75D0FF"))
+                else:
+                    self._color_cell(self.tcp_table, row, column, "unknown")
 
     def _render_joint_alarm_rows(self):
         for row in range(self.joint_table.rowCount()):
@@ -3139,6 +3189,14 @@ class RobotStatusPage(QWidget):
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
         self._render_joint_alarm_rows()
+        self.tcp_panel.heading.setText("WAYPOINT -- / --")
+        self.tcp_alarm_rows = set()
+        self.tcp_alarm_phase = False
+        self._render_tcp_alarm_rows()
+        self.last_followed_waypoint_row = -1
+        for row in range(self.servo_result_table.rowCount()):
+            for column in range(1, self.servo_result_table.columnCount()):
+                self._set_cell(self.servo_result_table, row, column, "--")
         self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
         self.detail_text.setPlainText(
             "NEW CSV SESSION\nPrevious live error display cleared. "
@@ -3363,6 +3421,11 @@ class RobotStatusPage(QWidget):
         self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")
         self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
         self.stage_label.setText(f"STAGE: {stage}")
+        waypoint_number = int(data.get("csv_index") or data.get("waypoint_index") or 0)
+        waypoint_total = int(data.get("total") or 0)
+        self.tcp_panel.heading.setText(
+            f"WAYPOINT {waypoint_number} / {waypoint_total}"
+        )
 
         total = int(data.get("total") or 0)
         completed = int(data.get("completed") or 0)
@@ -3452,21 +3515,75 @@ class RobotStatusPage(QWidget):
 
         target = data.get("target_pose")
         actual = data.get("actual_pose")
+        config = data.get("config") or {}
+        position_tolerance = float(
+            data.get("position_tolerance_m", config.get("position_tolerance", 0.005))
+        )
+        orientation_tolerance = float(
+            data.get("orientation_tolerance_rad", config.get("orientation_tolerance", math.radians(3.0)))
+        )
+        position_errors = data.get("position_error_xyz_m")
+        quaternion_errors = data.get("quaternion_component_error")
+        orientation_error = data.get("orientation_error_rad")
+        alarm_rows = set()
         for row, field in enumerate(self.POSE_FIELDS):
             tv = target[row] if isinstance(target, list) and len(target) == 7 else None
             av = actual[row] if isinstance(actual, list) and len(actual) == 7 else None
             if row < 3:
-                error = tv - av if tv is not None and av is not None else None
+                error = (
+                    float(position_errors[row])
+                    if isinstance(position_errors, list) and len(position_errors) == 3
+                    else (av - tv if tv is not None and av is not None else None)
+                )
                 err_text = self._fmt(error * 1000.0 if error is not None else None, 2)
                 if error is not None:
                     err_text += " mm"
+                    if abs(error) > position_tolerance:
+                        alarm_rows.add(row)
             else:
-                qerrors = data.get("quaternion_component_error")
-                qerror = qerrors[row - 3] if isinstance(qerrors, list) and len(qerrors) == 4 else None
+                qerror = (
+                    quaternion_errors[row - 3]
+                    if isinstance(quaternion_errors, list) and len(quaternion_errors) == 4
+                    else None
+                )
                 err_text = self._fmt(qerror, 6)
             self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 6))
             self._set_cell(self.tcp_table, row, 2, self._fmt(av, 6))
             self._set_cell(self.tcp_table, row, 3, err_text)
+
+        # Geodesic orientation error is the authoritative tolerance test.
+        # Highlight the quaternion components with the largest signed deltas.
+        if (
+            orientation_error is not None
+            and abs(float(orientation_error)) > orientation_tolerance
+            and isinstance(quaternion_errors, list)
+            and len(quaternion_errors) == 4
+        ):
+            magnitudes = [abs(float(value)) for value in quaternion_errors]
+            largest = max(magnitudes, default=0.0)
+            if largest > 0.0:
+                for index, magnitude in enumerate(magnitudes):
+                    if magnitude >= largest * 0.5:
+                        alarm_rows.add(index + 3)
+        self.tcp_alarm_rows = alarm_rows
+        self._render_tcp_alarm_rows()
+        for row in range(self.tcp_table.rowCount()):
+            if row not in self.tcp_alarm_rows:
+                item = self.tcp_table.item(row, 3)
+                if item is not None:
+                    try:
+                        value = float(item.text().split()[0])
+                    except (ValueError, IndexError):
+                        self._color_cell(self.tcp_table, row, 3, "unknown")
+                    else:
+                        if abs(value) < 1e-12:
+                            self._color_cell(self.tcp_table, row, 3, "normal")
+                        elif value > 0.0:
+                            item.setBackground(QColor("#4A2D0A"))
+                            item.setForeground(QColor("#FFC36B"))
+                        else:
+                            item.setBackground(QColor("#102E49"))
+                            item.setForeground(QColor("#75D0FF"))
 
         pe = data.get("position_error_m")
         oe = data.get("orientation_error_rad")
@@ -3475,14 +3592,37 @@ class RobotStatusPage(QWidget):
             f"  |  ORIENTATION ERROR: {self._fmt(math.degrees(oe) if oe is not None else None, 3)} deg"
         )
 
-        linear = data.get("linear_correction_mps") or [None] * 3
-        angular = data.get("angular_correction_rps") or [None] * 3
+        linear = data.get("last_servo_linear_command_mps") or data.get("linear_correction_mps") or [None] * 3
+        angular = data.get("last_servo_angular_command_rps") or data.get("angular_correction_rps") or [None] * 3
         for row in range(3):
             value = linear[row] if len(linear) > row else None
             self._set_cell(self.correction_table, row, 1, self._fmt(value * 1000.0 if value is not None else None, 3))
         for row in range(3):
             value = angular[row] if len(angular) > row else None
             self._set_cell(self.correction_table, row + 3, 1, self._fmt(math.degrees(value) if value is not None else None, 3))
+
+        servo_before = data.get("servo_before_pose")
+        servo_after = data.get("servo_after_pose")
+        servo_delta = data.get("servo_pose_delta")
+        servo_performed = bool(data.get("servo_correction_performed"))
+        for row, field in enumerate(self.POSE_FIELDS):
+            before = servo_before[row] if servo_performed and isinstance(servo_before, list) and len(servo_before) == 7 else None
+            after = servo_after[row] if servo_performed and isinstance(servo_after, list) and len(servo_after) == 7 else None
+            delta = servo_delta[row] if servo_performed and isinstance(servo_delta, list) and len(servo_delta) == 7 else None
+            if row < 3:
+                before_text = self._fmt(before * 1000.0 if before is not None else None, 2)
+                after_text = self._fmt(after * 1000.0 if after is not None else None, 2)
+                delta_text = self._fmt(delta * 1000.0 if delta is not None else None, 2)
+                if before is not None: before_text += " mm"
+                if after is not None: after_text += " mm"
+                if delta is not None: delta_text += " mm"
+            else:
+                before_text = self._fmt(before, 6)
+                after_text = self._fmt(after, 6)
+                delta_text = self._fmt(delta, 6)
+            self._set_cell(self.servo_result_table, row, 1, before_text)
+            self._set_cell(self.servo_result_table, row, 2, after_text)
+            self._set_cell(self.servo_result_table, row, 3, delta_text)
 
         fault = data.get("fault") if isinstance(data.get("fault"), dict) else None
         if fault and not self.session_fault_recorded:
@@ -3531,12 +3671,13 @@ class RobotStatusPage(QWidget):
         csv_line = int(data.get("csv_line") or 0)
         row_index = csv_line - 2 if csv_line >= 2 else -1
         if 0 <= row_index < self.waypoint_table.rowCount():
-            self.waypoint_table.selectRow(row_index)
-            item = self.waypoint_table.item(row_index, 0)
-            if item is not None:
-                self.waypoint_table.scrollToItem(
-                    item, QAbstractItemView.ScrollHint.PositionAtCenter
+            if row_index != self.last_followed_waypoint_row:
+                self.waypoint_table.selectRow(row_index)
+                # Keep the active waypoint pinned to the fifth visible row.
+                self.waypoint_table.verticalScrollBar().setValue(
+                    max(0, row_index - 4)
                 )
+                self.last_followed_waypoint_row = row_index
 
     def show_fault_history(self):
         path = self.FAULT_HISTORY_PATH

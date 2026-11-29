@@ -2312,11 +2312,17 @@ class RobotStatusPage(QWidget):
                     item, QAbstractItemView.ScrollHint.PositionAtCenter
                 )
 
-    def closeEvent(self, event):
+    def shutdown(self):
+        if hasattr(self, "monitor_timer"):
+            self.monitor_timer.stop()
         if self.telemetry_process.state() != QProcess.ProcessState.NotRunning:
             self.telemetry_process.terminate()
-            if not self.telemetry_process.waitForFinished(500):
+            if not self.telemetry_process.waitForFinished(1500):
                 self.telemetry_process.kill()
+                self.telemetry_process.waitForFinished(1000)
+
+    def closeEvent(self, event):
+        self.shutdown()
         super().closeEvent(event)
 
 
@@ -2969,6 +2975,45 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event):
+        robot_jobs = (
+            self.robot_control_page.active_process_names()
+            if hasattr(self, "robot_control_page") else []
+        )
+        device_jobs = []
+        if hasattr(self, "device_page"):
+            device = self.device_page
+            if device.can_process is not None and device.can_process.state() != QProcess.ProcessState.NotRunning:
+                device_jobs.append("CAN SETUP")
+            if device.motor_process is not None and device.motor_process.poll() is None:
+                device_jobs.append("MOTOR CALIBRATION")
+            if device.motor_manager_process is not None and device.motor_manager_process.poll() is None:
+                device_jobs.append("MOTOR MANAGER")
+
+        active = robot_jobs + device_jobs
+        if active:
+            answer = QMessageBox.warning(
+                self,
+                "SHUT DOWN OPENARMX CONTROL STATION",
+                "Closing the Control Station will stop all jobs launched by this application, "
+                "including their ROS 2 process groups and external terminal windows.\n\n"
+                "Active jobs:\n• " + "\n• ".join(active) +
+                "\n\nContinue with complete shutdown?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+
+        # Stop robot commands first so CSV STOP & HOLD receives SIGINT while
+        # the status/telemetry page is still alive.
+        if hasattr(self, "robot_control_page"):
+            self.robot_control_page.shutdown_all(graceful_timeout=15.0)
+        if hasattr(self, "device_page"):
+            self.device_page.shutdown_all()
+        if hasattr(self, "robot_status_page"):
+            self.robot_status_page.shutdown()
+
         event.accept()
 
 

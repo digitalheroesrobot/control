@@ -2002,13 +2002,39 @@ class RobotStatusPage(QWidget):
         / "scene" / "scripts" / "final.csv"
     )
     TELEMETRY_TOPIC = "/openarmx/csv_servo_player/telemetry"
+    CONFIG_PATH = (
+        Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
+        / "scene" / "scripts" / "openarmx_csv_servo_player_config.json"
+    )
     JOINT_NAMES = [f"openarmx_left_joint{i}" for i in range(1, 8)]
     POSE_FIELDS = ("x", "y", "z", "qx", "qy", "qz", "qw")
+    DEFAULT_PLAYER_CONFIG = {
+        "joint_limit_margin": 0.001,
+        "limit_replan_attempts": 25,
+        "position_tolerance": 0.005,
+        "orientation_tolerance": 0.05235987755982989,
+        "servo_rate": 100,
+        "servo_linear_gain": 0.8,
+        "servo_angular_gain": 0.8,
+        "max_linear_speed": 0.015,
+        "max_angular_speed": 0.08,
+        "joint_limits": {
+            "openarmx_left_joint1": [-1.25, 3.0],
+            "openarmx_left_joint2": [-1.7, 1.7],
+            "openarmx_left_joint3": [-1.57, 1.57],
+            "openarmx_left_joint4": [0.0, 1.8],
+            "openarmx_left_joint5": [-1.5, 1.5],
+            "openarmx_left_joint6": [-0.75, 0.75],
+            "openarmx_left_joint7": [-1.4, 1.4],
+        },
+    }
 
     def __init__(self, robot_control_page=None):
         super().__init__()
         self.robot_control_page = robot_control_page
         self.csv_path = Path(os.environ.get("OPENARMX_CSV", str(self.DEFAULT_CSV))).expanduser()
+        self.config_path = self.CONFIG_PATH.expanduser()
+        self.player_reported_config_path = None
         self.csv_rows = []
         self.telemetry_buffer = ""
         self.last_telemetry = None
@@ -2040,6 +2066,9 @@ class RobotStatusPage(QWidget):
         self.stage_label = QLabel("STAGE: --")
         self.stage_label.setObjectName("Dim")
         top.addWidget(self.stage_label)
+        self.config_button = QPushButton("EDIT PLAYER CONFIG")
+        self.config_button.clicked.connect(self.edit_player_config)
+        top.addWidget(self.config_button)
         layout.addLayout(top)
 
         progress_panel = HUDPanel("CSV PLAYBACK PROGRESS")
@@ -2057,6 +2086,17 @@ class RobotStatusPage(QWidget):
         self.current_point_label.setObjectName("Dim")
         progress_panel.add_widget(self.current_point_label)
         layout.addWidget(progress_panel)
+
+        config_panel = HUDPanel("CSV SERVO PLAYER CONFIGURATION")
+        self.config_path_label = QLabel(f"CONFIG FILE: {self.config_path}")
+        self.config_path_label.setObjectName("Dim")
+        self.config_path_label.setWordWrap(True)
+        config_panel.add_widget(self.config_path_label)
+        self.config_summary = QLabel("CONFIGURATION: WAITING FOR PLAYER TELEMETRY")
+        self.config_summary.setWordWrap(True)
+        self.config_summary.setObjectName("Value")
+        config_panel.add_widget(self.config_summary)
+        layout.addWidget(config_panel)
 
         live_grid = QGridLayout()
         live_grid.setSpacing(10)
@@ -2107,6 +2147,19 @@ class RobotStatusPage(QWidget):
         self.detail_text.setPlaceholderText("Waiting for CSV Servo Player telemetry...")
         detail_panel.add_widget(self.detail_text)
         live_grid.addWidget(detail_panel, 1, 1)
+
+        limit_panel = HUDPanel("JOINT PHYSICAL / SAFE LIMIT MONITOR  /  RAD")
+        self.joint_limit_table = QTableWidget(7, 7)
+        self.joint_limit_table.setHorizontalHeaderLabels(
+            ["JOINT", "PHYS LOW", "SAFE LOW", "ACTUAL", "SAFE HIGH", "PHYS HIGH", "STATE"]
+        )
+        self._configure_table(self.joint_limit_table)
+        for row in range(7):
+            self.joint_limit_table.setItem(row, 0, QTableWidgetItem(f"J{row + 1}"))
+            for col in range(1, 7):
+                self.joint_limit_table.setItem(row, col, QTableWidgetItem("--"))
+        limit_panel.add_widget(self.joint_limit_table)
+        live_grid.addWidget(limit_panel, 2, 0, 1, 2)
         layout.addLayout(live_grid)
 
         csv_panel = HUDPanel("CSV WAYPOINT LIST  /  CURRENT WAYPOINT AUTO-FOLLOW")
@@ -2236,6 +2289,128 @@ class RobotStatusPage(QWidget):
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(500)
+
+    @classmethod
+    def _validate_player_config(cls, config):
+        required = set(cls.DEFAULT_PLAYER_CONFIG)
+        if not isinstance(config, dict) or set(config) != required:
+            raise ValueError("Configuration keys do not match the CSV Servo Player schema.")
+        normalized = dict(config)
+        positive = (
+            "position_tolerance", "orientation_tolerance", "servo_rate",
+            "max_linear_speed", "max_angular_speed"
+        )
+        nonnegative = ("joint_limit_margin", "servo_linear_gain", "servo_angular_gain")
+        for key in positive + nonnegative:
+            value = float(config[key])
+            if not math.isfinite(value) or (value <= 0.0 if key in positive else value < 0.0):
+                raise ValueError(f"{key} has an invalid value: {value}")
+            normalized[key] = value
+        attempts = int(config["limit_replan_attempts"])
+        if attempts < 1 or attempts > 500:
+            raise ValueError("limit_replan_attempts must be between 1 and 500")
+        normalized["limit_replan_attempts"] = attempts
+        limits = config["joint_limits"]
+        if not isinstance(limits, dict) or set(limits) != set(cls.JOINT_NAMES):
+            raise ValueError("joint_limits must define left arm joints 1 through 7.")
+        margin = normalized["joint_limit_margin"]
+        clean_limits = {}
+        for name in cls.JOINT_NAMES:
+            bounds = limits[name]
+            if not isinstance(bounds, (list, tuple)) or len(bounds) != 2:
+                raise ValueError(f"{name} must contain [lower, upper].")
+            low, high = float(bounds[0]), float(bounds[1])
+            if not math.isfinite(low) or not math.isfinite(high) or low >= high:
+                raise ValueError(f"{name} has invalid physical limits.")
+            safe_low = low if abs(low) <= 1e-9 else low + margin
+            safe_high = high - margin
+            if safe_low >= safe_high:
+                raise ValueError(f"Joint margin leaves no safe range for {name}.")
+            clean_limits[name] = [low, high]
+        normalized["joint_limits"] = clean_limits
+        return normalized
+
+    def _read_player_config(self):
+        if not self.config_path.is_file():
+            return json.loads(json.dumps(self.DEFAULT_PLAYER_CONFIG))
+        with self.config_path.open("r", encoding="utf-8") as stream:
+            return self._validate_player_config(json.load(stream))
+
+    def _update_config_display(self, config, reported_path=None):
+        if reported_path:
+            self.player_reported_config_path = str(reported_path)
+        path_text = f"GUI CONFIG: {self.config_path}"
+        if self.player_reported_config_path:
+            path_text += f"\\nPLAYER LOADED: {self.player_reported_config_path}"
+        self.config_path_label.setText(path_text)
+        if not isinstance(config, dict):
+            return
+        try:
+            self.config_summary.setText(
+                f"MARGIN {float(config['joint_limit_margin']):.4f} rad  |  "
+                f"REPLAN {int(config['limit_replan_attempts'])}  |  "
+                f"POSITION TOL {float(config['position_tolerance']) * 1000.0:.2f} mm  |  "
+                f"ORIENTATION TOL {math.degrees(float(config['orientation_tolerance'])):.2f} deg\\n"
+                f"SERVO {float(config['servo_rate']):.1f} Hz  |  "
+                f"LINEAR GAIN {float(config['servo_linear_gain']):.3f}  |  "
+                f"ANGULAR GAIN {float(config['servo_angular_gain']):.3f}  |  "
+                f"MAX LINEAR {float(config['max_linear_speed']) * 1000.0:.2f} mm/s  |  "
+                f"MAX ANGULAR {math.degrees(float(config['max_angular_speed'])):.2f} deg/s"
+            )
+        except (KeyError, TypeError, ValueError):
+            self.config_summary.setText("PLAYER CONFIGURATION TELEMETRY IS INCOMPLETE")
+
+    def edit_player_config(self):
+        player = self.robot_control_page.csv_process if self.robot_control_page else None
+        if player is not None and player.state() != QProcess.ProcessState.NotRunning:
+            QMessageBox.warning(
+                self, "Stop CSV Servo Player First",
+                "The player reads this JSON configuration at startup.\\n\\n"
+                "Stop the CSV Servo Player before editing, save the settings, "
+                "then start it again to apply them."
+            )
+            return
+        try:
+            config = self._read_player_config()
+        except Exception as exc:
+            QMessageBox.critical(self, "Invalid Player Configuration", str(exc))
+            return
+        dialog = PlayerConfigDialog(config, self.config_path, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            updated = self._validate_player_config(dialog.get_config())
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.config_path.with_name(self.config_path.name + ".tmp")
+            with temporary.open("w", encoding="utf-8") as stream:
+                json.dump(updated, stream, indent=4, ensure_ascii=False)
+                stream.write("\\n")
+            os.replace(temporary, self.config_path)
+            self._update_config_display(updated, str(self.config_path))
+            QMessageBox.information(
+                self, "Configuration Saved",
+                f"Settings saved successfully:\\n{self.config_path}\\n\\n"
+                "The next CSV Servo Player launch will load these values."
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Configuration Save Failed", str(exc))
+
+    def _update_joint_limit_table(self, data):
+        states = data.get("joint_limit_state") or {}
+        for row, name in enumerate(self.JOINT_NAMES):
+            state = states.get(name) or {}
+            values = [
+                state.get("physical_lower_rad"), state.get("safe_lower_rad"),
+                state.get("actual_rad"), state.get("safe_upper_rad"),
+                state.get("physical_upper_rad")
+            ]
+            for col, value in enumerate(values, start=1):
+                self._set_cell(self.joint_limit_table, row, col, self._fmt(value, 5))
+            within = state.get("actual_within_safe_range")
+            state_text = "IN SAFE RANGE" if within is True else (
+                "OUTSIDE SAFE" if within is False else "NO FEEDBACK"
+            )
+            self._set_cell(self.joint_limit_table, row, 6, state_text)
 
     @staticmethod
     def _configure_table(table):
@@ -2385,6 +2560,8 @@ class RobotStatusPage(QWidget):
 
         stage = data.get("stage", "--")
         mode = "REAL EXECUTION" if data.get("execute_enabled") else "DRY RUN"
+        self._update_config_display(data.get("config"), data.get("config_path"))
+        self._update_joint_limit_table(data)
         self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")
         self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
         self.stage_label.setText(f"STAGE: {stage}")
@@ -2445,8 +2622,10 @@ class RobotStatusPage(QWidget):
 
         details = [
             f"CSV: {data.get('csv_path', '--')}",
+            f"CONFIG: {data.get('config_path', self.config_path)}",
             f"MODE: {mode}",
             f"STAGE: {stage}",
+            "TCP FEEDBACK FRAME: world -> openarmx_left_hand_tcp",
             f"SERVO STATUS: {data.get('servo_status') if data.get('servo_status') is not None else 'NOT RECEIVED'}",
             "JOINT ERROR: planned MoveIt endpoint minus current /joint_states feedback.",
             "TCP POSITION ERROR: Euclidean target-to-actual distance; XYZ row errors are shown in mm.",

@@ -2454,6 +2454,10 @@ class ParametersPage(QWidget):
         self.robot_control_page = robot_control_page
         self.device_page = device_page
         self.widgets = {"left": {"kp": [], "kd": []}, "right": {"kp": [], "kd": []}}
+        self.build_process = None
+        self.build_pid_file = None
+        self.build_exit_file = None
+        self.build_source_backup = None
         self.PARAM_DIR.mkdir(parents=True, exist_ok=True)
 
         outer = QVBoxLayout(self)
@@ -2824,6 +2828,86 @@ class ParametersPage(QWidget):
             stopped.append("MOTOR MANAGER")
         return stopped
 
+    def _on_build_terminal_finished(self, terminal_exit_code, exit_status):
+        self.build_button.setEnabled(True)
+        command_exit_code = None
+        if self.build_exit_file is not None:
+            try:
+                command_exit_code = int(
+                    Path(self.build_exit_file).read_text(encoding="utf-8").strip()
+                )
+            except (OSError, ValueError):
+                command_exit_code = None
+        if command_exit_code is None:
+            command_exit_code = (
+                terminal_exit_code
+                if exit_status == QProcess.ExitStatus.NormalExit else 130
+            )
+
+        if command_exit_code == 0:
+            self.status.setText(
+                "STATUS: BUILD SUCCESS — RESTART REAL ROBOT TO LOAD COMPILED DEFAULTS"
+            )
+            self.restart_verify_button.setEnabled(True)
+            self._log("openarmx_hardware build completed successfully.")
+            QMessageBox.information(
+                self, "HARDWARE BUILD COMPLETE",
+                "openarmx_hardware build completed successfully.\n\n"
+                "The C++ source was compiled exactly as saved; the GUI did not modify KP/KD arrays.\n"
+                f"Source backup:\n{self.build_source_backup}\n\n"
+                "The new compiled defaults take effect after the Real Robot hardware process is restarted. "
+                "Use RESTART REAL ROBOT + VERIFY, then READ RUNTIME KP/KD. "
+                "Runtime readback verifies ROS parameter values, not motor-firmware feedback."
+            )
+        else:
+            self.status.setText(
+                f"STATUS: HARDWARE BUILD FAILED / CANCELLED — EXIT {command_exit_code}"
+            )
+            self._log(f"Hardware build terminal exited with code {command_exit_code}.")
+            QMessageBox.critical(
+                self, "Hardware Build Failed",
+                f"colcon build did not complete successfully. Exit code: {command_exit_code}.\n\n"
+                "The edited source and pre-build backup were preserved. Review the external build terminal."
+            )
+        self.build_process = None
+
+    def _on_build_terminal_error(self, error):
+        self.build_button.setEnabled(True)
+        self.status.setText(f"STATUS: BUILD TERMINAL ERROR — {error}")
+        self._log(f"Build terminal error: {error}")
+        self.build_process = None
+
+    def active_process_names(self):
+        process = self.build_process
+        wrapper_pid = read_terminal_wrapper_pid(self.build_pid_file)
+        pgid = read_terminal_pid(self.build_pid_file)
+        if (
+            (process is not None and process.state() != QProcess.ProcessState.NotRunning)
+            or wrapper_pid is not None
+            or terminal_process_group_exists(pgid)
+        ):
+            return ["HARDWARE BUILD"]
+        return []
+
+    def shutdown_all(self):
+        process = self.build_process
+        if process is None:
+            return
+        pgid = read_terminal_pid(self.build_pid_file)
+        wrapper_pid = read_terminal_wrapper_pid(self.build_pid_file)
+        if pgid:
+            stop_terminal_process_group(pgid, graceful_seconds=5.0)
+        elif wrapper_pid:
+            stop_terminal_wrapper(wrapper_pid, graceful_seconds=7.0)
+        if process.state() != QProcess.ProcessState.NotRunning:
+            process.waitForFinished(8000)
+            if process.state() != QProcess.ProcessState.NotRunning:
+                process.terminate()
+                process.waitForFinished(1500)
+        if self.build_pid_file:
+            Path(self.build_pid_file).unlink(missing_ok=True)
+        self.build_process = None
+
     def restart_real_robot_and_verify(self):
         control = self.robot_control_page
         if control is None:
@@ -2910,36 +2994,24 @@ class ParametersPage(QWidget):
                 "colcon build --symlink-install --packages-select openarmx_hardware "
                 "--cmake-args -DPython3_EXECUTABLE=/usr/bin/python3"
             )
-            self._log("Starting colcon build for the manually edited hardware source...")
-            result = subprocess.run(
-                ["bash", "-lc", command],
-                cwd=str(self.WORKSPACE),
-                env=self._ros_env(),
-                capture_output=True,
-                text=True,
-                timeout=900,
-                check=False,
+            runner_path, self.build_pid_file, self.build_exit_file = create_terminal_runner(
+                "hardware_build", command, self.WORKSPACE
             )
-            self._log(result.stdout[-12000:] if result.stdout else "")
-            if result.returncode != 0:
-                raise RuntimeError(
-                    "colcon build failed. The edited source and its pre-build backup were preserved.\\n" +
-                    (result.stderr[-5000:] if result.stderr else result.stdout[-5000:])
-                )
-
-            self.status.setText(
-                "STATUS: BUILD SUCCESS — RESTART REAL ROBOT TO LOAD COMPILED DEFAULTS"
+            self.build_source_backup = source_backup
+            self.build_process = QProcess(self)
+            self.build_process.finished.connect(self._on_build_terminal_finished)
+            self.build_process.errorOccurred.connect(self._on_build_terminal_error)
+            self.build_process.start(
+                shutil.which("gnome-terminal") or "gnome-terminal",
+                [
+                    "--wait", "--title=OPENARMX HARDWARE BUILD",
+                    "--", "bash", str(runner_path)
+                ],
             )
-            self.restart_verify_button.setEnabled(True)
-            QMessageBox.information(
-                self, "HARDWARE BUILD COMPLETE",
-                "openarmx_hardware build completed successfully.\\n\\n"
-                "The C++ source was compiled exactly as saved; the GUI did not modify KP/KD arrays.\\n"
-                f"Source backup:\\n{source_backup}\\n\\n"
-                "The new compiled defaults take effect after the Real Robot hardware process is restarted. "
-                "Use RESTART REAL ROBOT + VERIFY, then READ RUNTIME KP/KD. "
-                "Runtime readback verifies ROS parameter values, not motor-firmware feedback."
-            )
+            self.build_button.setEnabled(False)
+            self.status.setText("STATUS: COLCON BUILD RUNNING — SEE HARDWARE BUILD TERMINAL")
+            self._log("Colcon build opened in its own terminal window.")
+            return
         except Exception as exc:
             self.status.setText("STATUS: HARDWARE BUILD FAILED — CHECK LOG")
             self._log(f"BUILD ERROR: {exc}")
@@ -3086,7 +3158,11 @@ class MainWindow(QMainWindow):
             ):
                 device_jobs.append("MOTOR MANAGER")
 
-        active = robot_jobs + device_jobs
+        parameter_jobs = (
+            self.parameters_page.active_process_names()
+            if hasattr(self, "parameters_page") else []
+        )
+        active = robot_jobs + device_jobs + parameter_jobs
         if active:
             answer = QMessageBox.warning(
                 self,
@@ -3110,6 +3186,8 @@ class MainWindow(QMainWindow):
             self.device_page.shutdown_all()
         if hasattr(self, "robot_status_page"):
             self.robot_status_page.shutdown()
+        if hasattr(self, "parameters_page"):
+            self.parameters_page.shutdown_all()
 
         event.accept()
 

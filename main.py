@@ -1726,7 +1726,7 @@ class RobotStatusPage(QWidget):
 
         joint_panel = HUDPanel("LEFT ARM JOINT FEEDBACK  /  RAD")
         self.joint_table = QTableWidget(7, 4)
-        self.joint_table.setHorizontalHeaderLabels(["JOINT", "ACTUAL", "TARGET", "ERROR"])
+        self.joint_table.setHorizontalHeaderLabels(["JOINT", "ACTUAL", "PLAN END", "TO END"])
         self._configure_table(self.joint_table)
         for row, name in enumerate(self.JOINT_NAMES):
             self.joint_table.setItem(row, 0, QTableWidgetItem(f"J{row + 1}"))
@@ -1931,6 +1931,18 @@ class RobotStatusPage(QWidget):
         self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
 
     def update_telemetry(self, data):
+        player_csv = data.get("csv_path")
+        if player_csv:
+            player_path = Path(player_csv).expanduser()
+            try:
+                paths_differ = player_path.resolve() != self.csv_path.resolve()
+            except OSError:
+                paths_differ = str(player_path) != str(self.csv_path)
+            if paths_differ and player_path.is_file():
+                self.csv_path = player_path
+                self.csv_path_label.setText(str(self.csv_path))
+                self.load_csv_table()
+
         stage = data.get("stage", "--")
         mode = "REAL EXECUTION" if data.get("execute_enabled") else "DRY RUN"
         self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")

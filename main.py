@@ -1755,99 +1755,8 @@ class RobotControlPage(PlaceholderPage):
                 names.append(self._process_info(attr)[1])
         return names
 
-    def _external_robot_launch_pids(self):
-        """Find independently launched OpenArmX MoveIt/Servo launch roots."""
-        signatures = (
-            "run_bimanual_moveit_sim.sh",
-            "run_bimanual_moveit_with_can2.0.sh",
-            "left_servo.launch.py",
-        )
-        try:
-            result = subprocess.run(
-                ["ps", "-eo", "pid=,ppid=,args="],
-                capture_output=True, text=True, timeout=4, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise RuntimeError(f"Cannot inspect existing robot launches: {exc}") from exc
-
-        parents = {}
-        roots = set()
-        for line in result.stdout.splitlines():
-            match = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)", line)
-            if not match:
-                continue
-            pid, ppid, args = int(match.group(1)), int(match.group(2)), match.group(3)
-            if pid <= 1 or pid == os.getpid():
-                continue
-            parents[pid] = ppid
-            if any(signature in args for signature in signatures):
-                # Confirm the command line belongs to this process, not a
-                # stale/truncated ps row or a shell's unrelated text.
-                try:
-                    cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode(
-                        "utf-8", errors="replace"
-                    ).replace("\\x00", " ")
-                except OSError:
-                    continue
-                if any(signature in cmdline for signature in signatures):
-                    roots.add(pid)
-
-        # Include every descendant of a matched launch root: ros2 launch
-        # commonly exits before all of its ROS nodes have terminated.
-        selected = set(roots)
-        changed = True
-        while changed:
-            changed = False
-            for pid, ppid in parents.items():
-                if ppid in selected and pid not in selected:
-                    selected.add(pid)
-                    changed = True
-        return selected
-
-    def _terminate_pid_set(self, pids, label):
-        """Stop only the identified process tree: SIGINT, TERM, then KILL."""
-        remaining = {pid for pid in pids if pid > 1 and pid != os.getpid()}
-
-        def alive():
-            return {
-                pid for pid in remaining
-                if Path(f"/proc/{pid}").exists()
-            }
-
-        for sig, timeout in (
-            (signal.SIGINT, 5.0),
-            (signal.SIGTERM, 2.0),
-            (signal.SIGKILL, 1.0),
-        ):
-            for pid in tuple(alive()):
-                try:
-                    os.kill(pid, sig)
-                except ProcessLookupError:
-                    pass
-                except PermissionError as exc:
-                    self.write_terminal(
-                        f"[{label}] Cannot signal PID {pid}: {exc}", label
-                    )
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                QApplication.processEvents()
-                remaining = alive()
-                if not remaining:
-                    break
-                time.sleep(0.05)
-            if not remaining:
-                break
-
-        remaining = alive()
-        if remaining:
-            raise RuntimeError(
-                f"{label}: processes could not be fully terminated: "
-                + ", ".join(str(pid) for pid in sorted(remaining))
-            )
-        self.write_terminal(f"[{label}] Confirmed: all detected processes terminated.", label)
-
     def _prepare_exclusive_robot_launch(self, requested_mode):
-        """Warn, completely stop existing Simulation/Real/Left Servo, then allow launch."""
+        """Stop only robot services launched and tracked by this Control Station."""
         managed = (
             ("sim_process", "SIMULATION"),
             ("real_process", "REAL ROBOT"),
@@ -1865,35 +1774,29 @@ class RobotControlPage(PlaceholderPage):
             ):
                 active_managed.append((attr, label))
 
-        external_pids = self._external_robot_launch_pids()
-        if not active_managed and not external_pids:
+        if not active_managed:
             return True
 
         details = [label for _, label in active_managed]
-        if external_pids:
-            details.append(f"EXTERNAL/ORPHANED ROBOT LAUNCH ({len(external_pids)} processes)")
         answer = QMessageBox.warning(
             self,
-            "EXISTING ROBOT SERVICE DETECTED",
-            f"Cannot start {requested_mode} while an OpenArmX Simulation, Real Robot, "
-            "or Left Servo launch is already active.\n\n"
-            "Detected:\n• " + "\n• ".join(details) +
-            "\n\nThe existing launch will be fully terminated (SIGINT → SIGTERM → SIGKILL), "
-            "including its remaining child processes. Then the requested launch will start.\n\n"
-            "Continue?",
+            "EXISTING CONTROL STATION SERVICE DETECTED",
+            f"Cannot start {requested_mode} while another Control Station robot mode is active.\\n\\n"
+            "Only services started and tracked by this Control Station instance will be stopped.\\n"
+            "Other terminals, projects, and independently started ROS/RViz services will NOT be inspected or touched.\\n\\n"
+            "Detected:\\n• " + "\\n• ".join(details) +
+            "\\n\\nStop the listed Control Station services completely, then start the requested mode?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
         if answer != QMessageBox.StandardButton.Yes:
             self.write_terminal(
-                f"[{requested_mode}] Startup cancelled; existing service was left untouched.",
+                f"[{requested_mode}] Startup cancelled; existing services were left untouched.",
                 requested_mode,
             )
             return False
 
         try:
-            # First stop processes owned by this Control Station using their
-            # dedicated process groups, preserving the established ROS cleanup.
             for attr, label in active_managed:
                 process = getattr(self, attr)
                 pgid = self._read_process_group(attr) or self._process_groups.get(attr)
@@ -1913,45 +1816,36 @@ class RobotControlPage(PlaceholderPage):
                         self._signal_process_group(pgid, signal.SIGKILL, label)
                     if terminal_process_group_exists(pgid):
                         raise RuntimeError(f"{label} process group {pgid} is still alive.")
+
                 if process is not None and process.state() != QProcess.ProcessState.NotRunning:
                     process.waitForFinished(1500)
                     if process.state() != QProcess.ProcessState.NotRunning:
                         process.kill()
                         process.waitForFinished(1000)
+
                 self._process_groups.pop(attr, None)
                 self._stopping.discard(attr)
                 self._set_launch_button_state(attr, False)
                 self._process_info(attr)[0].setText("STATUS: STOPPED — READY FOR RESTART")
 
-            # Re-scan after managed cleanup, then stop any independent
-            # terminal/session launch and all of its descendants.
-            external_pids = self._external_robot_launch_pids()
-            if external_pids:
-                self._terminate_pid_set(external_pids, "EXISTING ROBOT SERVICE")
+            survivors = []
+            for attr, label in managed:
+                pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+                if terminal_process_group_exists(pgid):
+                    survivors.append(label)
+            if survivors:
+                raise RuntimeError("Control Station service remains active: " + ", ".join(survivors))
 
-            # Final verification is mandatory; never start alongside a survivor.
-            survivors = self._external_robot_launch_pids()
-            managed_survivors = [
-                label for attr, label in managed
-                if terminal_process_group_exists(
-                    self._read_process_group(attr) or self._process_groups.get(attr)
-                )
-            ]
-            if survivors or managed_survivors:
-                raise RuntimeError(
-                    "Existing robot service remains active; new launch was blocked."
-                )
             self.write_terminal(
-                f"[{requested_mode}] Previous robot service fully stopped; starting requested mode.",
+                f"[{requested_mode}] Control Station-owned services stopped; starting requested mode.",
                 requested_mode,
             )
             return True
         except Exception as exc:
             QMessageBox.critical(
                 self, "ROBOT SERVICE SHUTDOWN FAILED",
-                f"The existing service could not be confirmed fully stopped.\n\n{exc}\n\n"
-                "The new launch has been blocked. Inspect the integrated terminal and "
-                "verify the robot/controller state before retrying."
+                f"The Control Station-owned service could not be confirmed fully stopped.\\n\\n"
+                f"{exc}\\n\\nThe new launch has been blocked."
             )
             self.write_terminal(f"[{requested_mode}] START BLOCKED: {exc}", requested_mode)
             return False
@@ -3883,173 +3777,7 @@ class MainWindow(QMainWindow):
             self.robot_status_page.shutdown()
         if hasattr(self, "parameters_page"):
             self.parameters_page.shutdown_all()
-        self._stop_ros2_cli_daemon()
-
-        event.accept()
-
-
-# ============================================================
-# STARTUP ROS / RVIZ CLEANUP
-# ============================================================
-
-def cleanup_existing_ros_processes():
-    """
-    Remove pre-existing user-session ROS 2 / RViz processes before building
-    the Control Station UI. This intentionally covers all ROS distributions
-    and OpenArmX workspace processes, not just launches started by this GUI.
-    """
-    current_pid = os.getpid()
-
-    # Never signal the Control Station itself or any of its ancestors
-    # (for example, the terminal shell that launched this Python program).
-    protected = {current_pid}
-    cursor = current_pid
-    while cursor > 1:
-        try:
-            stat_text = Path(f"/proc/{cursor}/stat").read_text()
-            tail = stat_text[stat_text.rfind(")") + 2:].split()
-            parent_pid = int(tail[1])
-        except (OSError, ValueError, IndexError):
-            break
-        if parent_pid <= 1 or parent_pid in protected:
-            break
-        protected.add(parent_pid)
-        cursor = parent_pid
-
-    markers = (
-        "/opt/ros/",
-        "/ros2",
-        "ros2cli",
-        "ros2_daemon",
-        "rviz",
-        "move_group",
-        "moveit",
-        "robot_state_publisher",
-        "joint_state_publisher",
-        "controller_manager",
-        "ros2_control_node",
-        "servo_node",
-        "static_transform_publisher",
-        "tf2",
-        "openarmx_ws/",
-        "openarmx_",
-    )
-
-    process_info = {}
-    all_parents = {}
-    try:
-        entries = list(Path("/proc").iterdir())
-    except OSError as exc:
-        raise RuntimeError(f"Cannot inspect /proc for existing ROS processes: {exc}") from exc
-
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        pid = int(entry.name)
-        if pid <= 1 or pid in protected:
-            continue
-        try:
-            raw = (entry / "cmdline").read_bytes()
-            if not raw:
-                continue
-            cmdline = raw.replace(b"\\x00", b" ").decode("utf-8", errors="replace")
-            if not any(marker in cmdline for marker in markers):
-                continue
-            stat_text = (entry / "stat").read_text()
-            tail = stat_text[stat_text.rfind(")") + 2:].split()
-            state = tail[0]
-            ppid = int(tail[1])
-            if state == "Z":
-                continue
-            all_parents[pid] = ppid
-            if any(marker in cmdline for marker in markers):
-                process_info[pid] = {"ppid": ppid, "cmdline": cmdline[:240]}
-        except (OSError, ValueError, IndexError):
-            # Process exited while /proc was being inspected.
-            continue
-
-    if not process_info:
-        print("[STARTUP CLEANUP] No existing ROS 2 / RViz processes found.", flush=True)
-        return 0
-
-    # Include descendants of ROS launch processes so launch shells and nodes
-    # cannot survive after their parent process is stopped.
-    selected = set(process_info)
-    changed = True
-    while changed:
-        changed = False
-        for pid, ppid in all_parents.items():
-            if ppid in selected and pid not in selected:
-                selected.add(pid)
-                changed = True
-
-    ordered = sorted(selected, reverse=True)
-    print(
-        f"[STARTUP CLEANUP] Found {len(ordered)} existing ROS 2 / RViz processes. "
-        "Stopping them before opening the Control Station...",
-        flush=True,
-    )
-    for pid in ordered:
-        print(
-            f"[STARTUP CLEANUP] PID {pid}: {process_info.get(pid, {}).get('cmdline', 'child process')}",
-            flush=True,
-        )
-
-    def still_alive():
-        alive = set()
-        for pid in selected:
-            try:
-                stat_text = Path(f"/proc/{pid}/stat").read_text()
-                state = stat_text[stat_text.rfind(")") + 2:].split()[0]
-                if state != "Z":
-                    alive.add(pid)
-            except (OSError, IndexError):
-                pass
-        return alive
-
-    # Graceful ROS shutdown first, then terminate, then force-kill only the
-    # remaining PIDs identified by the process scan above.
-    for sig, timeout in (
-        (signal.SIGINT, 6.0),
-        (signal.SIGTERM, 3.0),
-        (signal.SIGKILL, 2.0),
-    ):
-        for pid in tuple(still_alive()):
-            try:
-                os.kill(pid, sig)
-            except ProcessLookupError:
-                pass
-            except PermissionError as exc:
-                print(
-                    f"[STARTUP CLEANUP] Permission denied for PID {pid}: {exc}",
-                    flush=True,
-                )
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            QApplication.processEvents()
-            if not still_alive():
-                break
-            time.sleep(0.05)
-
-    remaining = still_alive()
-    if remaining:
-        descriptions = []
-        for pid in sorted(remaining):
-            descriptions.append(
-                f"PID {pid}: {process_info.get(pid, {}).get('cmdline', 'unknown process')}"
-            )
-        raise RuntimeError(
-            "Some ROS 2 / RViz processes could not be stopped. "
-            "Control Station startup is blocked to prevent duplicate ROS graphs:\\n"
-            + "\\n".join(descriptions)
-        )
-
-    print(
-        f"[STARTUP CLEANUP] Verified: all {len(selected)} detected ROS 2 / RViz "
-        "processes have stopped.",
-        flush=True,
-    )
-    return len(selected)
+        # Shared ROS 2 CLI daemons are intentionally left untouched.\n\n        event.accept()
 
 
 # ============================================================
@@ -4060,19 +3788,6 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
-
-    try:
-        cleanup_existing_ros_processes()
-    except Exception as exc:
-        QMessageBox.critical(
-            None,
-            "ROS / RVIZ CLEANUP FAILED",
-            "The Control Station cannot start because existing ROS 2 / RViz "
-            "processes could not be confirmed stopped.\\n\\n"
-            f"{exc}\\n\\n"
-            "Close the remaining processes manually and start the Control Station again."
-        )
-        return 1
 
     window = MainWindow()
     window.show()

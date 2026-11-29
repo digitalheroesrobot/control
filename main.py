@@ -443,41 +443,170 @@ def unregister_managed_ros_group(process_attribute, pgid=None):
         _write_ros_session_registry(registry)
 
 
-def cleanup_previous_control_station_ros_groups():
-    """Stop only process groups previously recorded by this Control Station."""
-    registry = _read_ros_session_registry()
-    if not registry:
-        return True, []
+def _current_process_ancestors():
+    """PIDs belonging to this Control Station's own parent chain."""
+    protected = {os.getpid()}
+    pid = os.getpid()
+    while pid > 1:
+        try:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+            match = re.search(r"^PPid:\\s+(\\d+)", status, re.MULTILINE)
+            if not match:
+                break
+            pid = int(match.group(1))
+            protected.add(pid)
+        except (OSError, ValueError):
+            break
+    return protected
+
+
+def _is_ros_or_rviz_process(pid, protected_pids):
+    """Identify ROS 2/RViz processes by their live process environment/command."""
+    if pid in protected_pids:
+        return False
+    proc = Path(f"/proc/{pid}")
+    try:
+        raw_cmd = (proc / "cmdline").read_bytes()
+        cmd = raw_cmd.replace(b"\\0", b" ").decode("utf-8", errors="replace").strip()
+        if not cmd:
+            return False
+        exe = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip().lower()
+        # Never terminate shells, terminals, or desktop infrastructure merely
+        # because their environment was sourced from a ROS setup file.
+        shell_or_terminal = {
+            "bash", "sh", "zsh", "fish", "gnome-terminal-", "gnome-terminal",
+            " konsole", "xterm", "ptyxis", "code", "gnome-shell"
+        }
+        cmd_lower = cmd.lower()
+        explicit_ros_command = any(token in cmd_lower for token in (
+            "ros2 ", "/ros2", "rviz", "move_group", "robot_state_publisher",
+            "joint_state_publisher", "component_container", "rosbag"
+        ))
+        if exe in shell_or_terminal and not explicit_ros_command:
+            return False
+        env = (proc / "environ").read_bytes().split(b"\\0")
+        env_map = {}
+        for item in env:
+            if b"=" in item:
+                key, value = item.split(b"=", 1)
+                env_map[key] = value
+        ros_env = (
+            env_map.get(b"ROS_VERSION") == b"2"
+            or b"AMENT_PREFIX_PATH" in env_map
+            or b"RMW_IMPLEMENTATION" in env_map
+        )
+        return ros_env or explicit_ros_command
+    except (OSError, PermissionError):
+        return False
+
+
+def cleanup_all_ros_rviz_processes():
+    """At application startup, stop ROS/RViz processes for this logged-in user."""
+    protected = _current_process_ancestors()
+    targets = []
+    try:
+        proc_entries = list(Path("/proc").iterdir())
+    except OSError as exc:
+        return False, [f"Cannot inspect /proc for ROS startup cleanup: {exc}"]
+
+    for entry in proc_entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if _is_ros_or_rviz_process(pid, protected):
+            targets.append(pid)
 
     stopped = []
-    remaining = {}
-    for key, entry in registry.items():
+    failed = []
+    # Send SIGINT first so ROS launch files can shut down their child nodes cleanly.
+    for pid in targets:
         try:
-            pgid = int(entry["pgid"])
-            expected_start = str(entry["leader_start_time"])
-            label = str(entry.get("label", key))
-        except (KeyError, TypeError, ValueError):
-            continue
+            os.kill(pid, signal.SIGINT)
+            stopped.append(pid)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            failed.append(pid)
 
-        # PID/PGID reuse protection: the leader must be the exact recorded process.
-        if pgid <= 1 or _proc_start_time(pgid) != expected_start:
-            continue
-        if not terminal_process_group_exists(pgid):
-            continue
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        alive = []
+        for pid in stopped:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                alive.append(pid)
+        stopped = alive
+        if not stopped:
+            break
+        time.sleep(0.1)
 
-        if stop_terminal_process_group(pgid, graceful_seconds=5.0):
-            stopped.append(f"{label} (PGID {pgid})")
-        else:
-            remaining[key] = entry
+    for sig, wait_seconds in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 0.0)):
+        for pid in list(stopped):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                stopped.remove(pid)
+            except PermissionError:
+                failed.append(pid)
+        if wait_seconds:
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline:
+                alive = []
+                for pid in stopped:
+                    try:
+                        os.kill(pid, 0)
+                        alive.append(pid)
+                    except ProcessLookupError:
+                        pass
+                    except PermissionError:
+                        alive.append(pid)
+                stopped = alive
+                if not stopped:
+                    break
+                time.sleep(0.1)
 
-    _write_ros_session_registry(remaining)
-    if remaining:
-        details = ", ".join(
-            f"{v.get('label', k)} (PGID {v.get('pgid')})"
-            for k, v in remaining.items()
-        )
-        return False, stopped + [f"FAILED TO STOP: {details}"]
-    return True, stopped
+    # Also explicitly stop the ROS 2 CLI daemon, which is not necessarily
+    # associated with an active launch process.
+    daemon_result = "ROS 2 CLI daemon stop command was unavailable."
+    ros2_cli = shutil.which("ros2")
+    if ros2_cli:
+        try:
+            result = subprocess.run(
+                [ros2_cli, "daemon", "stop"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=8,
+                check=False
+            )
+            daemon_result = (
+                "ROS 2 CLI daemon stopped."
+                if result.returncode == 0
+                else f"ROS 2 CLI daemon stop returned {result.returncode}: {result.stdout.strip()}"
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            daemon_result = f"ROS 2 CLI daemon stop failed: {exc}"
+
+    # Recheck any targets that survived SIGKILL (usually permission boundaries).
+    remaining = []
+    for pid in stopped:
+        try:
+            os.kill(pid, 0)
+            remaining.append(pid)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            remaining.append(pid)
+    failed.extend(remaining)
+    details = [f"Stopped {len(targets) - len(failed)} ROS/RViz process(es).", daemon_result]
+    if failed:
+        details.append("Could not stop process PID(s): " + ", ".join(map(str, sorted(set(failed)))))
+        return False, details
+    return True, details
 
 
 # ============================================================
@@ -3713,16 +3842,17 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
 
-    # Clean up only ROS/RViz process groups recorded by this Control Station
-    # during a previous run. Other projects and terminal sessions are untouched.
-    cleanup_ok, cleanup_details = cleanup_previous_control_station_ros_groups()
+    # Startup policy: stop all ROS 2/RViz processes owned by this user,
+    # including processes launched from other terminals/projects, and stop
+    # the ROS 2 CLI daemon before creating the Control Station window.
+    cleanup_ok, cleanup_details = cleanup_all_ros_rviz_processes()
     if cleanup_details:
         print("[STARTUP ROS CLEANUP] " + " | ".join(cleanup_details), flush=True)
     if not cleanup_ok:
         QMessageBox.critical(
             None,
             "CONTROL STATION ROS CLEANUP FAILED",
-            "A ROS service started by a previous Control Station session could not "
+            "ROS/RViz cleanup could not "
             "be fully stopped. The application will not start another ROS session.\n\n"
             + "\n".join(cleanup_details)
         )

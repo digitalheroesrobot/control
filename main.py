@@ -3696,7 +3696,17 @@ class RobotStatusPage(QWidget):
         elif servo_performed and servo_command_count > 0:
             servo_state = "SERVO STARTED - NONZERO COMMANDS SENT"
         elif servo_performed:
-            servo_state = "SERVO STARTED - NO NONZERO COMMAND (CHECK ERROR / GAINS)"
+            pe_now = data.get("position_error_m")
+            oe_now = data.get("orientation_error_rad")
+            pos_tol = float(data.get("position_tolerance_m") or 0.005)
+            ori_tol = float(data.get("orientation_tolerance_rad") or math.radians(3.0))
+            if (
+                pe_now is not None and oe_now is not None
+                and float(pe_now) <= pos_tol and float(oe_now) <= ori_tol
+            ):
+                servo_state = "ALREADY WITHIN TOLERANCE - ZERO COMMAND EXPECTED"
+            else:
+                servo_state = "SERVO STARTED - NO NONZERO COMMAND (CHECK GAIN / TF / STATUS)"
         else:
             servo_state = f"SERVO NOT STARTED ({stage})"
         self.servo_result_label.setText(
@@ -3704,9 +3714,9 @@ class RobotStatusPage(QWidget):
             f"{servo_state}  |  NONZERO COMMANDS: {servo_command_count}"
         )
         for row, field in enumerate(self.POSE_FIELDS):
-            before = servo_before[row] if servo_performed and isinstance(servo_before, list) and len(servo_before) == 7 else None
-            after = servo_after[row] if servo_performed and isinstance(servo_after, list) and len(servo_after) == 7 else None
-            delta = servo_delta[row] if servo_performed and isinstance(servo_delta, list) and len(servo_delta) == 7 else None
+            before = servo_before[row] if isinstance(servo_before, list) and len(servo_before) == 7 else None
+            after = servo_after[row] if isinstance(servo_after, list) and len(servo_after) == 7 else None
+            delta = servo_delta[row] if isinstance(servo_delta, list) and len(servo_delta) == 7 else None
             if row < 3:
                 before_text = self._fmt(before * 1000.0 if before is not None else None, 2)
                 after_text = self._fmt(after * 1000.0 if after is not None else None, 2)

@@ -402,9 +402,13 @@ class DevicePage(QWidget):
         super().__init__()
         self.log_callback = log_callback or (lambda message: None)
         self.can_process = None
+        self.can_pid_file = None
+        self.can_exit_file = None
         self.can_widgets = {}
         self.motor_process = None
+        self.motor_pid_file = None
         self.motor_manager_process = None
+        self.motor_manager_pid_file = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -517,12 +521,14 @@ class DevicePage(QWidget):
             return
 
         try:
-            self.motor_process = subprocess.Popen(
-                [sys.executable, str(script_path)],
-                cwd=str(script_path.parent)
+            self.motor_process, self.motor_pid_file, _ = start_terminal_popen(
+                "OPENARMX MOTOR CALIBRATION",
+                f"exec {shlex.quote(sys.executable)} {shlex.quote(str(script_path))}",
+                script_path.parent,
+                "motor_calibration",
             )
             self.write_terminal(
-                f"Motor calibration dashboard launched (PID {self.motor_process.pid})."
+                f"Motor calibration dashboard launched in its own terminal (PID {self.motor_process.pid})."
             )
         except Exception as exc:
             self.write_terminal(f"ERROR launching motor calibration dashboard: {exc}")
@@ -560,17 +566,14 @@ class DevicePage(QWidget):
             return
 
         try:
-            manager_env = os.environ.copy()
-            manager_env.pop("PYTHONPATH", None)
-
-            self.motor_manager_process = subprocess.Popen(
-                [str(python_exe), str(script_path)],
-                cwd=str(manager_dir),
-                env=manager_env,
-                start_new_session=True
+            self.motor_manager_process, self.motor_manager_pid_file, _ = start_terminal_popen(
+                "OPENARMX MOTOR MANAGER",
+                f"unset PYTHONPATH && exec {shlex.quote(str(python_exe))} {shlex.quote(str(script_path))}",
+                manager_dir,
+                "motor_manager",
             )
             self.write_terminal(
-                f"Motor Manager launched (PID {self.motor_manager_process.pid})."
+                f"Motor Manager launched in its own terminal (PID {self.motor_manager_process.pid})."
             )
         except Exception as exc:
             self.write_terminal(f"ERROR launching Motor Manager: {exc}")
@@ -788,26 +791,23 @@ class DevicePage(QWidget):
         self.set_can_display("can0", False, "CONNECTION SEQUENCE IN PROGRESS", usb_present=True)
         self.set_can_display("can1", False, "CONNECTION SEQUENCE IN PROGRESS", usb_present=True)
 
-        self.write_terminal("$ lsusb")
         usb_count, usb_info = self.detect_peak_usb()
         if usb_count is None:
-            self.write_terminal(f"USB CHECK ERROR: {usb_info}")
             self.usb_summary.setText("USB CHECK ERROR")
             self.usb_summary.setStyleSheet(f"color: {COLORS['red']};")
+            self.usb_detail.setText(str(usb_info))
             QMessageBox.warning(self, "USB CHECK ERROR", str(usb_info))
             return
 
         self.usb_summary.setText(f"USB ADAPTERS DETECTED: {usb_count}")
         self.usb_summary.setStyleSheet(f"color: {COLORS['green'] if usb_count >= 2 else COLORS['red']};")
-        for line in usb_info:
-            self.write_terminal(line)
+        self.usb_detail.setText(" | ".join(usb_info) if usb_info else "No PEAK adapters found.")
 
         if usb_count < self.REQUIRED_USB_COUNT:
             message = (
                 f"USB CHECK FAILED: found {usb_count}, "
                 f"but {self.REQUIRED_USB_COUNT} PEAK adapters are required."
             )
-            self.write_terminal(message)
             self.usb_detail.setText(message)
             self.connection_message.setText("USB CHECK FAILED — CAN COMMANDS NOT RUN")
             self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
@@ -816,43 +816,34 @@ class DevicePage(QWidget):
             QMessageBox.warning(self, "PEAK USB CHECK FAILED", message)
             return
 
-        self.usb_detail.setText("Both PEAK USB adapters detected. USB check passed.")
-        self.write_terminal("USB CHECK PASSED: both PEAK USB adapters detected.")
-        password, accepted = QInputDialog.getText(
-            self, "Administrator Authentication", "Linux sudo password:",
-            QLineEdit.EchoMode.Password
-        )
-        if not accepted:
-            self.write_terminal("Connection sequence cancelled by user.")
-            return
-
         script = r"""
 set +e
 echo "=== CONFIGURE CAN0 (RIGHT ARM) ==="
+sudo -v || exit 90
 echo "$ sudo ip link set can0 down"
-ip link set can0 down
+sudo ip link set can0 down
 c00=$?
 echo "exit_code=$c00"
 echo "$ sudo ip link set can0 type can bitrate 1000000"
-ip link set can0 type can bitrate 1000000
+sudo ip link set can0 type can bitrate 1000000
 c01=$?
 echo "exit_code=$c01"
 echo "$ sudo ip link set can0 up"
-ip link set can0 up
+sudo ip link set can0 up
 c02=$?
 echo "exit_code=$c02"
 
 echo "=== CONFIGURE CAN1 (LEFT ARM) ==="
 echo "$ sudo ip link set can1 down"
-ip link set can1 down
+sudo ip link set can1 down
 c10=$?
 echo "exit_code=$c10"
 echo "$ sudo ip link set can1 type can bitrate 1000000"
-ip link set can1 type can bitrate 1000000
+sudo ip link set can1 type can bitrate 1000000
 c11=$?
 echo "exit_code=$c11"
 echo "$ sudo ip link set can1 up"
-ip link set can1 up
+sudo ip link set can1 up
 c12=$?
 echo "exit_code=$c12"
 
@@ -865,52 +856,51 @@ fi
 exit 0
 """
 
-        self.connect_button.setEnabled(False)
-        self.connect_button.setText("CONNECTING...")
-        self.connection_message.setText("CONFIGURING CAN0 AND CAN1...")
-        self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
-        self.write_terminal("$ sudo ip link set can0 down")
-        self.write_terminal("$ sudo ip link set can0 type can bitrate 1000000")
-        self.write_terminal("$ sudo ip link set can0 up")
-        self.write_terminal("$ sudo ip link set can1 down")
-        self.write_terminal("$ sudo ip link set can1 type can bitrate 1000000")
-        self.write_terminal("$ sudo ip link set can1 up")
+        try:
+            runner, self.can_pid_file, self.can_exit_file = create_terminal_runner(
+                "device_can_setup", script, Path.home()
+            )
+            terminal = shutil.which("gnome-terminal")
+            self.connect_button.setEnabled(False)
+            self.connect_button.setText("CAN SETUP TERMINAL RUNNING...")
+            self.connection_message.setText("CONFIGURING CAN0 AND CAN1 — SEE TERMINAL")
+            self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
+            self.can_process = QProcess(self)
+            self.can_process.finished.connect(self.on_can_process_finished)
+            self.can_process.errorOccurred.connect(self.on_can_process_error)
+            self.can_process.start(
+                terminal,
+                ["--wait", "--title=OPENARMX CAN INTERFACE SETUP", "--", "bash", str(runner)]
+            )
+        except Exception as exc:
+            self.connect_button.setEnabled(True)
+            self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
+            self.connection_message.setText(f"TERMINAL LAUNCH FAILED: {exc}")
+            self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
+            self.can_process = None
+            QMessageBox.critical(self, "CAN Terminal Launch Failed", str(exc))
 
-        self.can_process = QProcess(self)
-        self.can_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.can_process.readyReadStandardOutput.connect(self.read_process_output)
-        self.can_process.finished.connect(self.on_can_process_finished)
-        self.can_process.errorOccurred.connect(self.on_can_process_error)
-        self.can_process.started.connect(lambda: self.send_sudo_password(password))
-        self.can_process.start("sudo", ["-S", "-p", "", "/bin/bash", "-c", script])
-
-    def send_sudo_password(self, password):
-        if self.can_process is not None:
-            self.can_process.write((password + "\n").encode("utf-8"))
-            self.can_process.closeWriteChannel()
-        password = ""
-
-    def read_process_output(self):
-        if self.can_process is None:
-            return
-        chunk = bytes(self.can_process.readAllStandardOutput()).decode(
-            "utf-8", errors="replace"
-        )
-        for line in chunk.splitlines():
-            if line.strip():
-                self.write_terminal(line.rstrip())
-
-    def on_can_process_finished(self, exit_code, exit_status):
-        self.read_process_output()
+    def on_can_process_finished(self, terminal_exit_code, exit_status):
         self.connect_button.setEnabled(True)
         self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
+
+        command_exit_code = None
+        if self.can_exit_file is not None:
+            try:
+                command_exit_code = int(
+                    Path(self.can_exit_file).read_text(encoding="utf-8").strip()
+                )
+            except (OSError, ValueError):
+                command_exit_code = None
+        if command_exit_code is None:
+            command_exit_code = terminal_exit_code if exit_status == QProcess.ExitStatus.NormalExit else 130
 
         usb_count, _ = self.detect_peak_usb()
         results = {
             interface: self.inspect_can_interface(interface)
             for interface in ("can0", "can1")
         }
-        all_connected = usb_count is not None and usb_count >= 2
+        all_connected = usb_count is not None and usb_count >= self.REQUIRED_USB_COUNT
         for interface, info in results.items():
             connected = (
                 all_connected and info["exists"] and info["up"] and
@@ -926,19 +916,15 @@ exit 0
                  f"LOWER_UP={info['lower_up']}  BITRATE={info['bitrate']}")
             )
             self.set_can_display(interface, connected, detail, usb_present=all_connected)
-            self.write_terminal(
-                f"{interface}: {'CAN LINK UP' if connected else 'NOT CONNECTED'} — {detail}"
-            )
 
         success = (
-            exit_status == QProcess.ExitStatus.NormalExit and
-            exit_code == 0 and
+            command_exit_code == 0 and all_connected and
             all(
                 info["exists"] and info["up"] and
                 info["kind"] == "can" and
                 info["bitrate"] == self.CAN_BITRATE
                 for info in results.values()
-            ) and all_connected
+            )
         )
 
         if success:
@@ -948,29 +934,53 @@ exit 0
             self.connection_message.setStyleSheet(
                 f"color: {COLORS['green']}; font-weight: bold;"
             )
-            self.write_terminal(
-                "CAN LINK CHECK PASSED: can0 and can1 are UP at 1 Mbps. "
-                "This does NOT verify motor responses or CAN application traffic."
-            )
         else:
             self.connection_message.setText(
-                f"CONNECTION INCOMPLETE — PROCESS EXIT CODE {exit_code}"
+                f"CONNECTION INCOMPLETE — COMMAND EXIT CODE {command_exit_code}"
             )
             self.connection_message.setStyleSheet(
                 f"color: {COLORS['red']}; font-weight: bold;"
-            )
-            self.write_terminal(
-                f"FAILED/INCOMPLETE: exit={exit_code}, process_status={exit_status}."
             )
         self.can_process = None
 
     def on_can_process_error(self, error):
         self.connect_button.setEnabled(True)
         self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
-        self.connection_message.setText(f"PROCESS ERROR: {error}")
+        self.connection_message.setText(f"TERMINAL PROCESS ERROR: {error}")
         self.connection_message.setStyleSheet(f"color: {COLORS['red']};")
-        self.write_terminal(f"QPROCESS ERROR: {error}")
         self.can_process = None
+
+    def shutdown_all(self):
+        """Stop every child application/terminal launched from this page."""
+        can_pid = read_terminal_pid(self.can_pid_file) if self.can_pid_file else None
+        if can_pid:
+            stop_terminal_process_group(can_pid, graceful_seconds=2.0)
+        if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
+            self.can_process.waitForFinished(3000)
+            if self.can_process.state() != QProcess.ProcessState.NotRunning:
+                self.can_process.terminate()
+                self.can_process.waitForFinished(1000)
+
+        for process, pid_file in (
+            (self.motor_process, self.motor_pid_file),
+            (self.motor_manager_process, self.motor_manager_pid_file),
+        ):
+            if process is None or process.poll() is not None:
+                continue
+            pgid = read_terminal_pid(pid_file) if pid_file else None
+            if pgid:
+                stop_terminal_process_group(pgid, graceful_seconds=3.0)
+            try:
+                process.wait(timeout=4.0)
+            except subprocess.TimeoutExpired:
+                process.terminate()
+                try:
+                    process.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=1.0)
+
+
 
 
 # ============================================================

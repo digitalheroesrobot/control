@@ -250,18 +250,17 @@ def start_embedded_command(parent, command, working_directory, terminal, title):
     process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
     process.readyReadStandardOutput.connect(
         lambda p=process, t=terminal, n=title:
-            t.append_output(f"\\n[{n}] " + bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace"))
+            t.append_output(f"\n[{n}] " + bytes(p.readAllStandardOutput()).decode("utf-8", errors="replace"))
     )
-    process.started.connect(lambda t=terminal, n=title: t.append_output(f"\\n===== {n}: STARTED (PID {process.processId()}) =====\\n"))
+    process.started.connect(lambda t=terminal, n=title: t.append_output(f"\n===== {n}: STARTED (PID {process.processId()}) =====\n"))
     process.finished.connect(
         lambda code, status, t=terminal, n=title:
-            t.append_output(f"\\n===== {n}: EXIT {code} / {status} =====\\n")
+            t.append_output(f"\n===== {n}: EXIT {code} / {status} =====\n")
     )
     process.errorOccurred.connect(
         lambda error, t=terminal, n=title:
-            t.append_output(f"\\n===== {n}: PROCESS ERROR {error} =====\\n")
+            t.append_output(f"\n===== {n}: PROCESS ERROR {error} =====\n")
     )
-    process.start("setsid", ["bash", "-lc", str(command)])
     return process
 
 
@@ -361,28 +360,28 @@ cleanup() {{
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-printf '%s\\n' "$BASHPID" > "$WRAPPER_PID_FILE"
+printf '%s\n' "$BASHPID" > "$WRAPPER_PID_FILE"
 
 cd "$WORKING_DIRECTORY" || exit 120
 setsid bash -lc "$RUN_COMMAND" &
 child_pid=$!
-printf '%s\\n' "$child_pid" > "$PID_FILE.tmp"
+printf '%s\n' "$child_pid" > "$PID_FILE.tmp"
 mv -f "$PID_FILE.tmp" "$PID_FILE"
 
 wait "$child_pid"
 command_status=$?
 child_pid=""
-printf '%s\\n' "$command_status" > "$EXIT_FILE"
+printf '%s\n' "$command_status" > "$EXIT_FILE"
 
 # Keep the window visible when the command could not be found. Otherwise
 # GNOME Terminal closes immediately and hides the only useful error message.
 if [[ "$command_status" -eq 127 ]]; then
-    printf '\\n\\n'
-    printf 'OPENARMX TERMINAL ERROR: command exited with status 127.\\n'
-    printf 'This normally means a command in the launch chain was not found.\\n'
-    printf 'Working directory: %s\\n' "$WORKING_DIRECTORY"
-    printf 'Requested command: %s\\n' "$RUN_COMMAND"
-    printf '\\nThe terminal will remain open so the error above can be read.\\n'
+    printf '\n\n'
+    printf 'OPENARMX TERMINAL ERROR: command exited with status 127.\n'
+    printf 'This normally means a command in the launch chain was not found.\n'
+    printf 'Working directory: %s\n' "$WORKING_DIRECTORY"
+    printf 'Requested command: %s\n' "$RUN_COMMAND"
+    printf '\nThe terminal will remain open so the error above can be read.\n'
     read -r -p 'Press Enter to close this diagnostic window...'
 fi
 
@@ -1271,7 +1270,7 @@ class RobotControlPage(PlaceholderPage):
         if message:
             prefix = f"[{mode_name}] " if mode_name else ""
             line = f"{prefix}{message}"
-            self.terminal_output.append_output(line + "\\n")
+            self.terminal_output.append_output(line + "\n")
             print(line, flush=True)
 
     def _read_process_group(self, process_attribute):
@@ -1328,7 +1327,7 @@ class RobotControlPage(PlaceholderPage):
             if not launch_dir.is_dir():
                 QMessageBox.critical(
                     self, "Launch Directory Not Found",
-                    f"Cannot find directory:\\n{launch_dir}"
+                    f"Cannot find directory:\n{launch_dir}"
                 )
                 status_label.setText("STATUS: DIRECTORY NOT FOUND")
                 return
@@ -1344,7 +1343,7 @@ class RobotControlPage(PlaceholderPage):
             if not self.MOVEIT_DIR.is_dir():
                 QMessageBox.critical(
                     self, "MoveIt Directory Not Found",
-                    f"Cannot find directory:\\n{self.MOVEIT_DIR}"
+                    f"Cannot find directory:\n{self.MOVEIT_DIR}"
                 )
                 status_label.setText("STATUS: DIRECTORY NOT FOUND")
                 return
@@ -1352,7 +1351,7 @@ class RobotControlPage(PlaceholderPage):
             if not script_path.is_file():
                 QMessageBox.critical(
                     self, "Launch Script Not Found",
-                    f"Cannot find launch script:\\n{script_path}"
+                    f"Cannot find launch script:\n{script_path}"
                 )
                 status_label.setText("STATUS: SCRIPT NOT FOUND")
                 return
@@ -1394,6 +1393,7 @@ class RobotControlPage(PlaceholderPage):
 
         setattr(self, process_attribute, process)
         self.write_terminal(f"Started {mode_name} inside the integrated terminal.")
+        process.start("setsid", ["bash", "-lc", command])
         self._set_launch_button_state(process_attribute, True)
         status_label.setText("STATUS: OPENING TERMINAL...")
 
@@ -1849,7 +1849,7 @@ class RobotControlPage(PlaceholderPage):
         if not script_path.is_file():
             QMessageBox.critical(
                 self, "Backhome Script Not Found",
-                f"Cannot find program:\\n{script_path}"
+                f"Cannot find program:\n{script_path}"
             )
             self.home_status.setText("STATUS: PROGRAM NOT FOUND")
             return
@@ -1857,9 +1857,9 @@ class RobotControlPage(PlaceholderPage):
         answer = QMessageBox.warning(
             self,
             "RETURN LEFT ARM TO HOME",
-            "This command will move the REAL LEFT ARM using backhome.py.\\n\\n"
-            "Command: python3 backhome.py --arm left --duration 5\\n\\n"
-            "Make sure the robot workspace is clear and it is safe to move.\\n\\n"
+            "This command will move the REAL LEFT ARM using backhome.py.\n\n"
+            "Command: python3 backhome.py --arm left --duration 5\n\n"
+            "Make sure the robot workspace is clear and it is safe to move.\n\n"
             "Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
@@ -1907,7 +1907,7 @@ class RobotControlPage(PlaceholderPage):
         if not script_path.is_file():
             QMessageBox.critical(
                 self, "CSV Servo Player Not Found",
-                f"Cannot find program:\\n{script_path}"
+                f"Cannot find program:\n{script_path}"
             )
             self.csv_status.setText("STATUS: PROGRAM NOT FOUND")
             return
@@ -1929,7 +1929,7 @@ class RobotControlPage(PlaceholderPage):
         if not script_path.is_file():
             QMessageBox.critical(
                 self, "CSV Servo Player Not Found",
-                f"Cannot find program:\\n{script_path}"
+                f"Cannot find program:\n{script_path}"
             )
             self.csv_status.setText("STATUS: PROGRAM NOT FOUND")
             return
@@ -1941,7 +1941,7 @@ class RobotControlPage(PlaceholderPage):
         except Exception as exc:
             QMessageBox.critical(
                 self, "Cannot Verify CSV Stop Support",
-                f"Cannot read CSV player source:\\n{script_path}\\n\\n{exc}"
+                f"Cannot read CSV player source:\n{script_path}\n\n{exc}"
             )
             self.csv_status.setText("STATUS: STOP SUPPORT NOT VERIFIED")
             return
@@ -1955,8 +1955,8 @@ class RobotControlPage(PlaceholderPage):
                 "CSV Player Requires STOP & HOLD Update",
                 "The local CSV player does not contain the controlled MoveIt "
                 "trajectory-cancellation code. Real execution is blocked until "
-                "the updated player source is copied into this file:\\n\\n"
-                f"{script_path}\\n\\n"
+                "the updated player source is copied into this file:\n\n"
+                f"{script_path}\n\n"
                 "The STOP & HOLD button cannot safely stop an old player version."
             )
             self.csv_status.setText("STATUS: UPDATE CSV PLAYER FOR SAFE STOP")
@@ -1965,8 +1965,8 @@ class RobotControlPage(PlaceholderPage):
         answer = QMessageBox.warning(
             self,
             "CSV TRAJECTORY EXECUTION",
-            "This will run openarmx_csv_servo_player.py with --execute and may move the real robot.\\n\\n"
-            "Confirm that the robot workspace is clear and the CSV trajectory is correct.\\n\\n"
+            "This will run openarmx_csv_servo_player.py with --execute and may move the real robot.\n\n"
+            "Confirm that the robot workspace is clear and the CSV trajectory is correct.\n\n"
             "Do you want to execute on the real robot?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
@@ -2002,8 +2002,8 @@ class RobotControlPage(PlaceholderPage):
         answer = QMessageBox.warning(
             self,
             "REAL ROBOT START",
-            "This will start MoveIt 2 with the real robot CAN hardware interface.\\n\\n"
-            "Make sure the robot area is clear and both CAN interfaces are correctly connected.\\n\\n"
+            "This will start MoveIt 2 with the real robot CAN hardware interface.\n\n"
+            "Make sure the robot area is clear and both CAN interfaces are correctly connected.\n\n"
             "Do you want to continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No
@@ -3055,13 +3055,13 @@ class ParametersPage(QWidget):
 
         answer = QMessageBox.warning(
             self, "BUILD OPENARMX HARDWARE",
-            "This operation will:\\n"
-            "1. Locate the current v10_simple_hardware.cpp source file.\\n"
-            "2. Create a timestamped backup of that source file.\\n"
-            "3. Gracefully stop Simulation, CSV Servo Player, Back Home, Left Servo, Real Robot, Motor Manager and Motor Calibration if running.\\n"
-            "4. Build the existing openarmx_hardware source with colcon.\\n\\n"
-            "IMPORTANT: The GUI will NOT edit or overwrite any KP/KD values in the C++ file.\\n"
-            "First use OPEN HARDWARE SOURCE, edit kp_values_ / kd_values_ manually, save the file, then build.\\n\\n"
+            "This operation will:\n"
+            "1. Locate the current v10_simple_hardware.cpp source file.\n"
+            "2. Create a timestamped backup of that source file.\n"
+            "3. Gracefully stop Simulation, CSV Servo Player, Back Home, Left Servo, Real Robot, Motor Manager and Motor Calibration if running.\n"
+            "4. Build the existing openarmx_hardware source with colcon.\n\n"
+            "IMPORTANT: The GUI will NOT edit or overwrite any KP/KD values in the C++ file.\n"
+            "First use OPEN HARDWARE SOURCE, edit kp_values_ / kd_values_ manually, save the file, then build.\n\n"
             "The robot must be stationary. Keep the physical E-stop accessible.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,

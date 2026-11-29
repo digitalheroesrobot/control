@@ -1798,6 +1798,103 @@ class RobotStatusPage(QWidget):
         csv_panel.add_widget(self.csv_summary)
         layout.addWidget(csv_panel, 1)
 
+        # High-contrast theme scoped to ROBOT STATUS only.
+        # Keep every panel near-black and use bright foreground colors so
+        # live values, table headers, and small status labels remain readable.
+        self.setStyleSheet("""
+            QWidget {
+                background-color: #050607;
+                color: #F4F7FA;
+                font-size: 11px;
+            }
+            QFrame#Panel {
+                background-color: #080B0E;
+                color: #F4F7FA;
+                border: 1px solid #35424D;
+                border-radius: 5px;
+            }
+            QFrame#SubPanel {
+                background-color: #0D1116;
+                color: #F4F7FA;
+                border: 1px solid #35424D;
+            }
+            QLabel {
+                color: #F4F7FA;
+                background: transparent;
+            }
+            QLabel#Section {
+                color: #42D9FF;
+                font-size: 12px;
+                font-weight: bold;
+            }
+            QLabel#Dim {
+                color: #C2CDD6;
+                font-size: 11px;
+            }
+            QLabel#Value {
+                color: #55F2A5;
+                font-size: 17px;
+                font-weight: bold;
+            }
+            QTableWidget {
+                background-color: #080B0E;
+                alternate-background-color: #11171D;
+                color: #F4F7FA;
+                gridline-color: #394651;
+                border: 1px solid #46535E;
+                selection-background-color: #174B68;
+                selection-color: #FFFFFF;
+                font-size: 11px;
+            }
+            QTableWidget::item {
+                color: #F4F7FA;
+                padding: 5px;
+            }
+            QTableWidget::item:alternate {
+                background-color: #11171D;
+            }
+            QHeaderView::section {
+                background-color: #18212A;
+                color: #FFFFFF;
+                border: 1px solid #46535E;
+                padding: 7px 4px;
+                font-size: 11px;
+                font-weight: bold;
+            }
+            QPlainTextEdit {
+                background-color: #080B0E;
+                color: #EAF1F6;
+                border: 1px solid #46535E;
+                font-size: 10px;
+                selection-background-color: #174B68;
+            }
+            QProgressBar {
+                background-color: #151B21;
+                color: #FFFFFF;
+                border: 1px solid #46535E;
+                border-radius: 4px;
+                min-height: 20px;
+                text-align: center;
+                font-weight: bold;
+            }
+            QProgressBar::chunk {
+                background-color: #00B978;
+                border-radius: 3px;
+            }
+            QPushButton {
+                background-color: #151D25;
+                color: #F4F7FA;
+                border: 1px solid #52616D;
+                padding: 8px 12px;
+                font-weight: bold;
+            }
+            QPushButton:hover {
+                background-color: #20303D;
+                color: #FFFFFF;
+                border: 1px solid #42D9FF;
+            }
+        """)
+
         self.load_csv_table()
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
@@ -1810,6 +1907,8 @@ class RobotStatusPage(QWidget):
         table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         table.verticalHeader().setVisible(False)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.horizontalHeader().setMinimumHeight(32)
+        table.verticalHeader().setDefaultSectionSize(29)
         table.setAlternatingRowColors(True)
 
     @staticmethod

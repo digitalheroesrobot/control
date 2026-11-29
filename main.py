@@ -518,43 +518,75 @@ class DevicePage(QWidget):
 
     @staticmethod
     def inspect_can_interface(interface):
+        """Inspect CAN state with JSON parsing and iproute2 text fallback."""
         ip_path = shutil.which("ip")
         if not ip_path:
-            return {"exists": False, "up": False, "kind": None,
-                    "bitrate": None, "error": "ip command not found"}
-
+            return {"exists": False, "up": False, "lower_up": False,
+                    "kind": None, "bitrate": None, "can_state": None,
+                    "tx_errors": None, "rx_errors": None,
+                    "error": "ip command not found"}
         try:
             result = subprocess.run(
                 [ip_path, "-details", "-json", "link", "show", "dev", interface],
                 capture_output=True, text=True, timeout=3.0, check=False
             )
-        except (subprocess.TimeoutExpired, OSError) as exc:
-            return {"exists": False, "up": False, "kind": None,
-                    "bitrate": None, "error": str(exc)}
+            if result.returncode != 0:
+                return {"exists": False, "up": False, "lower_up": False,
+                        "kind": None, "bitrate": None, "can_state": None,
+                        "tx_errors": None, "rx_errors": None,
+                        "error": result.stderr.strip() or "interface not found"}
 
-        if result.returncode != 0:
-            return {"exists": False, "up": False, "kind": None,
-                    "bitrate": None,
-                    "error": result.stderr.strip() or "interface not found"}
-
-        try:
             items = json.loads(result.stdout)
             if not items:
-                raise ValueError("empty ip link response")
+                raise ValueError("empty ip link JSON response")
             item = items[0]
             linkinfo = item.get("linkinfo", {}) or {}
             info_data = linkinfo.get("info_data", {}) or {}
             kind = linkinfo.get("info_kind")
-            flags = item.get("flags", [])
+            flags = item.get("flags", []) or []
+            operstate = str(item.get("operstate", "")).upper()
             bitrate = info_data.get("bitrate")
-            is_up = "UP" in flags and kind == "can"
+            can_state = info_data.get("state") or info_data.get("can_state")
+            berr = info_data.get("berr_counter", {}) or {}
+            tx_errors, rx_errors = berr.get("tx"), berr.get("rx")
+            is_up = "UP" in flags or operstate == "UP"
+            lower_up = "LOWER_UP" in flags
+
+            if kind == "can" and (bitrate is None or can_state is None):
+                text_result = subprocess.run(
+                    [ip_path, "-details", "link", "show", "dev", interface],
+                    capture_output=True, text=True, timeout=3.0, check=False
+                )
+                if text_result.returncode == 0:
+                    output = text_result.stdout
+                    m = re.search(r"\\bbitrate\\s+(\\d+)", output)
+                    if bitrate is None and m:
+                        bitrate = int(m.group(1))
+                    m = re.search(r"\\bcan state\\s+([A-Z-]+)", output, re.IGNORECASE)
+                    if can_state is None and m:
+                        can_state = m.group(1).upper()
+                    m = re.search(
+                        r"berr-counter\\s+tx\\s+(\\d+)\\s+rx\\s+(\\d+)",
+                        output, re.IGNORECASE
+                    )
+                    if m:
+                        tx_errors, rx_errors = int(m.group(1)), int(m.group(2))
+                    if not lower_up and output.splitlines():
+                        lower_up = "LOWER_UP" in output.splitlines()[0]
+
             return {
-                "exists": True, "up": is_up, "kind": kind,
-                "bitrate": bitrate, "error": None
+                "exists": True, "up": is_up and kind == "can",
+                "lower_up": lower_up, "kind": kind,
+                "bitrate": int(bitrate) if bitrate is not None else None,
+                "can_state": can_state, "tx_errors": tx_errors,
+                "rx_errors": rx_errors, "error": None
             }
-        except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            return {"exists": False, "up": False, "kind": None,
-                    "bitrate": None, "error": f"cannot parse ip output: {exc}"}
+        except (ValueError, TypeError, json.JSONDecodeError,
+                subprocess.TimeoutExpired, OSError) as exc:
+            return {"exists": False, "up": False, "lower_up": False,
+                    "kind": None, "bitrate": None, "can_state": None,
+                    "tx_errors": None, "rx_errors": None,
+                    "error": f"cannot inspect CAN interface: {exc}"}
 
     def set_can_display(self, interface, connected, detail, usb_present=False):
         widgets = self.can_widgets[interface]
@@ -760,10 +792,12 @@ exit 0
                 info["bitrate"] == self.CAN_BITRATE
             )
             detail = (
-                "CLASSIC CAN  |  1,000,000 bit/s  |  LINK UP"
+                f"CLASSIC CAN  |  {info['bitrate']:,} bit/s  |  "
+                f"LOWER_UP={info['lower_up']}  |  STATE={info['can_state'] or 'UNKNOWN'}"
                 if connected else
                 (info["error"] or
-                 f"KIND={info['kind']}  UP={info['up']}  BITRATE={info['bitrate']}")
+                 f"KIND={info['kind']}  UP={info['up']}  "
+                 f"LOWER_UP={info['lower_up']}  BITRATE={info['bitrate']}")
             )
             self.set_can_display(interface, connected, detail, usb_present=all_connected)
             self.write_terminal(
@@ -782,11 +816,16 @@ exit 0
         )
 
         if success:
-            self.connection_message.setText("BOTH CAN INTERFACES CONFIGURED — LINK UP")
-            self.connection_message.setStyleSheet(
-                f"color: {COLORS['red']}; font-weight: bold;"
+            self.connection_message.setText(
+                "BOTH CAN INTERFACES UP — MOTOR COMMUNICATION NOT VERIFIED"
             )
-            self.write_terminal("SUCCESS: CAN0 AND CAN1 ARE CONFIGURED AND UP.")
+            self.connection_message.setStyleSheet(
+                f"color: {COLORS['green']}; font-weight: bold;"
+            )
+            self.write_terminal(
+                "CAN LINK CHECK PASSED: can0 and can1 are UP at 1 Mbps. "
+                "This does NOT verify motor responses or CAN application traffic."
+            )
         else:
             self.connection_message.setText(
                 f"CONNECTION INCOMPLETE — PROCESS EXIT CODE {exit_code}"

@@ -2407,12 +2407,22 @@ class RobotStatusPage(QWidget):
         live_grid.setSpacing(10)
 
         joint_panel = HUDPanel("LEFT ARM JOINT FEEDBACK  /  RAD")
-        self.joint_table = QTableWidget(7, 4)
-        self.joint_table.setHorizontalHeaderLabels(["JOINT", "ACTUAL", "PLAN END", "TO END"])
+        self.joint_table = QTableWidget(7, 6)
+        self.joint_table.setHorizontalHeaderLabels(
+            ["JOINT", "PLAN", "ACTUAL", "ERROR", "LIMIT RANGE", "STATE"]
+        )
         self._configure_table(self.joint_table)
+        self.joint_table.setMinimumHeight(300)
+        self.joint_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.joint_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.joint_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.joint_alarm_rows = set()
+        self.joint_alarm_phase = False
         for row, name in enumerate(self.JOINT_NAMES):
-            self.joint_table.setItem(row, 0, QTableWidgetItem(f"J{row + 1}"))
-            for col in range(1, 4):
+            self.joint_table.setItem(row, 0, QTableWidgetItem(name.replace("openarmx_left_joint", "J")))
+            for col in range(1, 6):
                 self.joint_table.setItem(row, col, QTableWidgetItem("--"))
         joint_panel.add_widget(self.joint_table)
         live_grid.addWidget(joint_panel, 0, 0)
@@ -2619,6 +2629,13 @@ class RobotStatusPage(QWidget):
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(100)
 
+        # Blink only rows whose measured joint position is outside its
+        # configured physical range. The telemetry update determines which
+        # rows are faulty; this timer only alternates their visual warning.
+        self.joint_alarm_timer = QTimer(self)
+        self.joint_alarm_timer.timeout.connect(self._blink_joint_limit_rows)
+        self.joint_alarm_timer.start(450)
+
     @classmethod
     def _validate_player_config(cls, config):
         required = set(cls.DEFAULT_PLAYER_CONFIG)
@@ -2807,6 +2824,35 @@ class RobotStatusPage(QWidget):
             )
             self.joint_limit_table.item(row, 6).setToolTip(plan_text)
             self._color_cell(self.joint_limit_table, row, 6, severity)
+
+    def _blink_joint_limit_rows(self):
+        if not self.joint_alarm_rows:
+            return
+        self.joint_alarm_phase = not self.joint_alarm_phase
+        self._render_joint_alarm_rows()
+
+    def _render_joint_alarm_rows(self):
+        for row in range(self.joint_table.rowCount()):
+            if row in self.joint_alarm_rows:
+                background = "#E00020" if self.joint_alarm_phase else "#30070D"
+                foreground = "#FFFFFF"
+                for column in range(self.joint_table.columnCount()):
+                    item = self.joint_table.item(row, column)
+                    if item is not None:
+                        item.setBackground(QColor(background))
+                        item.setForeground(QColor(foreground))
+            else:
+                # Non-alarm rows retain their normal severity-based styling.
+                state_item = self.joint_table.item(row, 5)
+                status = state_item.text() if state_item is not None else ""
+                severity = (
+                    "warning" if status == "OUTSIDE SAFE RANGE"
+                    else "critical" if status == "PLAN OUTSIDE SAFE"
+                    else "unknown" if status in ("NO FEEDBACK", "NO PLAN")
+                    else "normal"
+                )
+                for column in range(1, self.joint_table.columnCount()):
+                    self._color_cell(self.joint_table, row, column, severity)
 
     @staticmethod
     def _color_cell(table, row, column, severity):
@@ -3291,10 +3337,76 @@ class RobotStatusPage(QWidget):
         actual_joints = data.get("joint_actual_rad") or {}
         target_joints = data.get("joint_target_rad") or {}
         joint_errors = data.get("joint_error_rad") or {}
+        joint_states = data.get("joint_limit_state") or {}
+        alarm_rows = set()
         for row, name in enumerate(self.JOINT_NAMES):
-            self._set_cell(self.joint_table, row, 1, self._fmt(actual_joints.get(name), 5))
-            self._set_cell(self.joint_table, row, 2, self._fmt(target_joints.get(name), 5))
-            self._set_cell(self.joint_table, row, 3, self._fmt(joint_errors.get(name), 5))
+            state = joint_states.get(name) or {}
+            actual = actual_joints.get(name, state.get("actual_rad"))
+            planned = target_joints.get(name)
+            error = joint_errors.get(name)
+            physical_low = state.get("physical_lower_rad")
+            physical_high = state.get("physical_upper_rad")
+            safe_low = state.get("safe_lower_rad")
+            safe_high = state.get("safe_upper_rad")
+
+            # Signed tracking error is PLAN - ACTUAL, in radians.
+            self._set_cell(self.joint_table, row, 1, self._fmt(planned, 5))
+            self._set_cell(self.joint_table, row, 2, self._fmt(actual, 5))
+            self._set_cell(self.joint_table, row, 3, self._fmt(error, 5))
+            limit_text = (
+                f"[{self._fmt(physical_low, 3)}, {self._fmt(physical_high, 3)}]"
+                if physical_low is not None and physical_high is not None else "--"
+            )
+            self._set_cell(self.joint_table, row, 4, limit_text)
+
+            actual_outside_physical = (
+                actual is not None and physical_low is not None and physical_high is not None
+                and (float(actual) < float(physical_low) - 1e-6
+                     or float(actual) > float(physical_high) + 1e-6)
+            )
+            actual_outside_safe = (
+                actual is not None and safe_low is not None and safe_high is not None
+                and (float(actual) < float(safe_low) - 1e-6
+                     or float(actual) > float(safe_high) + 1e-6)
+            )
+            plan_outside_safe = (
+                planned is not None and safe_low is not None and safe_high is not None
+                and (float(planned) < float(safe_low) - 1e-6
+                     or float(planned) > float(safe_high) + 1e-6)
+            )
+
+            if actual_outside_physical:
+                status, severity = "PHYSICAL LIMIT EXCEEDED", "critical"
+                alarm_rows.add(row)
+            elif actual_outside_safe:
+                status, severity = "OUTSIDE SAFE RANGE", "warning"
+            elif plan_outside_safe:
+                status, severity = "PLAN OUTSIDE SAFE", "critical"
+            elif actual is None:
+                status, severity = "NO FEEDBACK", "unknown"
+            elif planned is None:
+                status, severity = "NO PLAN", "unknown"
+            else:
+                status, severity = "IN RANGE", "normal"
+            self._set_cell(self.joint_table, row, 5, status)
+
+            tooltip = (
+                f"Joint: {name}\\n"
+                f"Physical range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\\n"
+                f"Safe range: [{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}] rad\\n"
+                f"Plan: {self._fmt(planned, 5)} rad\\n"
+                f"Actual: {self._fmt(actual, 5)} rad\\n"
+                f"Error (PLAN - ACTUAL): {self._fmt(error, 5)} rad"
+            )
+            for column in range(6):
+                item = self.joint_table.item(row, column)
+                if item is not None:
+                    item.setToolTip(tooltip)
+                    if column != 0:
+                        self._color_cell(self.joint_table, row, column, severity)
+        self.joint_alarm_rows = alarm_rows
+        self.joint_alarm_phase = False
+        self._render_joint_alarm_rows()
 
         target = data.get("target_pose")
         actual = data.get("actual_pose")

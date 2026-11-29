@@ -1916,10 +1916,14 @@ class RobotStatusPage(QWidget):
         while "\n" in self.telemetry_buffer:
             line, self.telemetry_buffer = self.telemetry_buffer.split("\n", 1)
             line = line.strip()
-            if not line or not line.startswith("{"):
+            if not line:
+                continue
+            json_start = line.find("{")
+            json_end = line.rfind("}")
+            if json_start < 0 or json_end <= json_start:
                 continue
             try:
-                payload = json.loads(line)
+                payload = json.loads(line[json_start:json_end + 1])
             except json.JSONDecodeError:
                 continue
             if isinstance(payload, dict) and "stage" in payload:

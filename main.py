@@ -2097,6 +2097,10 @@ class RobotStatusPage(QWidget):
         self.config_summary.setWordWrap(True)
         self.config_summary.setObjectName("Value")
         config_panel.add_widget(self.config_summary)
+        self.player_config_summary = QLabel("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
+        self.player_config_summary.setWordWrap(True)
+        self.player_config_summary.setObjectName("Dim")
+        config_panel.add_widget(self.player_config_summary)
         layout.addWidget(config_panel)
 
         live_grid = QGridLayout()
@@ -2341,7 +2345,7 @@ class RobotStatusPage(QWidget):
         with self.config_path.open("r", encoding="utf-8") as stream:
             return self._validate_player_config(json.load(stream))
 
-    def _update_config_display(self, config, reported_path=None):
+    def _update_config_display(self, config, reported_path=None, runtime=False):
         if reported_path:
             self.player_reported_config_path = str(reported_path)
             try:
@@ -2359,9 +2363,11 @@ class RobotStatusPage(QWidget):
             path_text += f"\nPLAYER LOADED: {self.player_reported_config_path}"
         self.config_path_label.setText(path_text)
         if not isinstance(config, dict):
+            if runtime:
+                self.player_config_summary.setText("PLAYER RUNTIME CONFIG: NOT PROVIDED BY TELEMETRY")
             return
         try:
-            self.config_summary.setText(
+            summary = (
                 f"MARGIN {float(config['joint_limit_margin']):.4f} rad  |  "
                 f"REPLAN {int(config['limit_replan_attempts'])}  |  "
                 f"POSITION TOL {float(config['position_tolerance']) * 1000.0:.2f} mm  |  "
@@ -2372,8 +2378,15 @@ class RobotStatusPage(QWidget):
                 f"MAX LINEAR {float(config['max_linear_speed']) * 1000.0:.2f} mm/s  |  "
                 f"MAX ANGULAR {math.degrees(float(config['max_angular_speed'])):.2f} deg/s"
             )
+            if runtime:
+                self.player_config_summary.setText("PLAYER RUNTIME: " + summary)
+            else:
+                self.config_summary.setText("CONFIG FILE: " + summary)
         except (KeyError, TypeError, ValueError):
-            self.config_summary.setText("PLAYER CONFIGURATION TELEMETRY IS INCOMPLETE")
+            if runtime:
+                self.player_config_summary.setText("PLAYER RUNTIME CONFIGURATION TELEMETRY IS INCOMPLETE")
+            else:
+                self.config_summary.setText("CONFIG FILE IS INCOMPLETE")
 
     def edit_player_config(self):
         player = self.robot_control_page.csv_process if self.robot_control_page else None
@@ -2515,6 +2528,7 @@ class RobotStatusPage(QWidget):
             self.telemetry_buffer = ""
             self.telemetry_status.setText("PLAYER RUNNING  /  WAITING FOR FIRST TELEMETRY")
             self.stage_label.setText("STAGE: --")
+            self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
         self.player_was_running = running
         echo_running = self.telemetry_process.state() != QProcess.ProcessState.NotRunning
         if running and not echo_running:
@@ -2581,7 +2595,7 @@ class RobotStatusPage(QWidget):
 
         stage = data.get("stage", "--")
         mode = "REAL EXECUTION" if data.get("execute_enabled") else "DRY RUN"
-        self._update_config_display(data.get("config"), data.get("config_path"))
+        self._update_config_display(data.get("config"), data.get("config_path"), runtime=True)
         self._update_joint_limit_table(data)
         self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")
         self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")

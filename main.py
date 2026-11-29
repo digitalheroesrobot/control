@@ -3088,17 +3088,21 @@ class RobotStatusPage(QWidget):
                 "PLAYBACK_FINISHED" in stage
                 or stage in {"FINISHED", "COMPLETED", "COMPLETE"}
             )
+            stop_hold_confirmed = "STOP_HOLD_CONFIRMED" in stage
+            terminal_stage = playback_finished or stop_hold_confirmed
 
-            # A completed player intentionally stops publishing telemetry.
-            # That is a normal terminal state, not a communication failure.
-            # Stale telemetry remains critical if playback did not finish.
-            if age > 2.0 and not playback_finished:
+            # A completed or deliberately stopped player intentionally stops
+            # publishing telemetry. Neither terminal state is a comms fault.
+            if age > 2.0 and not terminal_stage:
                 self.telemetry_status.setText(f"TELEMETRY STALE  /  {age:.1f}s")
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
                 self._set_health_state("CRITICAL", [
                     f"Robot telemetry has stopped updating ({age:.1f} seconds old).",
                     "The player has not reported a completed playback stage. Check the CSV player process, ROS topic connection, and robot feedback before continuing."
                 ])
+            elif stop_hold_confirmed:
+                self.telemetry_status.setText("STOPPED  /  HOLD POSE CONFIRMED")
+                self.telemetry_status.setStyleSheet(f"color: {COLORS['yellow']};")
             elif playback_finished:
                 completed = int(self.last_telemetry.get("completed") or 0)
                 total = int(self.last_telemetry.get("total") or 0)

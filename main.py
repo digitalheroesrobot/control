@@ -994,7 +994,10 @@ exit 0
             stop_terminal_process_group(can_pid, graceful_seconds=2.0)
         elif can_wrapper:
             stop_terminal_wrapper(can_wrapper, graceful_seconds=3.0)
-        if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
+        if self.can_process is not None and (
+            self.can_process.state() != QProcess.ProcessState.NotRunning
+            or can_pid is not None or can_wrapper is not None
+        ):
             self.can_process.waitForFinished(4000)
             if self.can_process.state() != QProcess.ProcessState.NotRunning:
                 self.can_process.terminate()
@@ -1004,10 +1007,12 @@ exit 0
             (self.motor_process, self.motor_pid_file),
             (self.motor_manager_process, self.motor_manager_pid_file),
         ):
-            if process is None or process.poll() is not None:
+            if process is None:
                 continue
             pgid = read_terminal_pid(pid_file) if pid_file else None
             wrapper_pid = read_terminal_wrapper_pid(pid_file)
+            if process.poll() is not None and not pgid and not wrapper_pid:
+                continue
             if pgid:
                 stop_terminal_process_group(pgid, graceful_seconds=3.0)
             elif wrapper_pid:
@@ -1674,9 +1679,16 @@ class RobotControlPage(PlaceholderPage):
 
         remaining = pending_jobs()
         for attr, pgid in remaining:
+            _, mode_name = self._process_info(attr)
             if pgid:
-                _, mode_name = self._process_info(attr)
                 self._signal_process_group(pgid, signal.SIGTERM, mode_name)
+            else:
+                wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(attr))
+                if wrapper_pid:
+                    try:
+                        os.kill(wrapper_pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
 
         term_deadline = time.monotonic() + 2.0
         while time.monotonic() < term_deadline:
@@ -1687,9 +1699,16 @@ class RobotControlPage(PlaceholderPage):
 
         remaining = pending_jobs()
         for attr, pgid in remaining:
+            _, mode_name = self._process_info(attr)
             if pgid:
-                _, mode_name = self._process_info(attr)
                 self._signal_process_group(pgid, signal.SIGKILL, mode_name)
+            else:
+                wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(attr))
+                if wrapper_pid:
+                    try:
+                        os.kill(wrapper_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
         # Wait for each --wait terminal client. Its window closes when the
         # wrapper shell exits after the command process group is gone.
@@ -1715,9 +1734,11 @@ class RobotControlPage(PlaceholderPage):
         ):
             process = getattr(self, attr)
             pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+            wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(attr))
             if (
                 (process is not None and process.state() != QProcess.ProcessState.NotRunning)
                 or terminal_process_group_exists(pgid)
+                or wrapper_pid is not None
             ):
                 names.append(self._process_info(attr)[1])
         return names

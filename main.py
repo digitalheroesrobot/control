@@ -2330,6 +2330,7 @@ class RobotStatusPage(QWidget):
         self.session_fault_recorded = False
         self.tcp_alarm_rows = set()
         self.tcp_alarm_phase = False
+        self.servo_display_snapshot = None
         self.last_followed_waypoint_row = -1
         # Use a plain subprocess reader thread for ROS telemetry. The worker
         # only transfers text lines through a thread-safe queue; all Qt widget
@@ -2520,18 +2521,6 @@ class RobotStatusPage(QWidget):
         detail_panel.add_layout(history_row)
         live_grid.addWidget(detail_panel, 1, 1)
 
-        limit_panel = HUDPanel("JOINT PHYSICAL / SAFE LIMIT MONITOR  /  RAD")
-        self.joint_limit_table = QTableWidget(7, 7)
-        self.joint_limit_table.setHorizontalHeaderLabels(
-            ["JOINT", "PHYS LOW", "SAFE LOW", "ACTUAL", "SAFE HIGH", "PHYS HIGH", "STATE"]
-        )
-        self._configure_table(self.joint_limit_table)
-        for row in range(7):
-            self.joint_limit_table.setItem(row, 0, QTableWidgetItem(f"J{row + 1}"))
-            for col in range(1, 7):
-                self.joint_limit_table.setItem(row, col, QTableWidgetItem("--"))
-        limit_panel.add_widget(self.joint_limit_table)
-        live_grid.addWidget(limit_panel, 2, 0, 1, 2)
         layout.addLayout(live_grid)
 
         csv_panel = HUDPanel("CSV WAYPOINT LIST  /  CURRENT WAYPOINT AUTO-FOLLOW")
@@ -2836,59 +2825,6 @@ class RobotStatusPage(QWidget):
         except Exception as exc:
             QMessageBox.critical(self, "Configuration Save Failed", str(exc))
 
-    def _update_joint_limit_table(self, data):
-        states = data.get("joint_limit_state") or {}
-        for row, name in enumerate(self.JOINT_NAMES):
-            state = states.get(name) or {}
-            low = state.get("physical_lower_rad")
-            safe_low = state.get("safe_lower_rad")
-            actual = state.get("actual_rad")
-            safe_high = state.get("safe_upper_rad")
-            high = state.get("physical_upper_rad")
-            trajectory_min = state.get("trajectory_min_rad")
-            trajectory_max = state.get("trajectory_max_rad")
-            values = [low, safe_low, actual, safe_high, high]
-            for col, value in enumerate(values, start=1):
-                self._set_cell(self.joint_limit_table, row, col, self._fmt(value, 5))
-                severity = "normal"
-                if col == 3 and actual is not None and low is not None and high is not None:
-                    if actual < low - 1e-6 or actual > high + 1e-6:
-                        severity = "critical"
-                    elif safe_low is not None and safe_high is not None and (
-                        actual < safe_low - 1e-6 or actual > safe_high + 1e-6
-                    ):
-                        severity = "warning"
-                self._color_cell(self.joint_limit_table, row, col, severity)
-
-            within = state.get("actual_within_safe_range")
-            if actual is None:
-                state_text, severity = "NO FEEDBACK", "warning"
-            elif low is not None and high is not None and (
-                actual < low - 1e-6 or actual > high + 1e-6
-            ):
-                state_text, severity = "PHYSICAL LIMIT EXCEEDED", "critical"
-            elif within is False:
-                state_text, severity = "OUTSIDE SAFE RANGE", "warning"
-            else:
-                state_text, severity = "IN SAFE RANGE", "normal"
-
-            trajectory_bad = (
-                (trajectory_min is not None and safe_low is not None and trajectory_min < safe_low - 1e-6)
-                or (trajectory_max is not None and safe_high is not None and trajectory_max > safe_high + 1e-6)
-            )
-            if trajectory_bad:
-                state_text += " / PLAN OUTSIDE SAFE"
-                severity = "critical"
-            self._set_cell(self.joint_limit_table, row, 6, state_text)
-            plan_text = (
-                f"Planned trajectory: [{self._fmt(trajectory_min, 5)}, "
-                f"{self._fmt(trajectory_max, 5)}] rad\\n"
-                f"Allowed range: [{self._fmt(safe_low, 5)}, "
-                f"{self._fmt(safe_high, 5)}] rad"
-            )
-            self.joint_limit_table.item(row, 6).setToolTip(plan_text)
-            self._color_cell(self.joint_limit_table, row, 6, severity)
-
     def _blink_joint_limit_rows(self):
         if not self.joint_alarm_rows and not self.tcp_alarm_rows:
             return
@@ -2904,7 +2840,7 @@ class RobotStatusPage(QWidget):
                 if item is None:
                     continue
                 if row in self.tcp_alarm_rows:
-                    background = "#E00020" if self.tcp_alarm_phase else "#30070D"
+                    background = "#65303A" if self.tcp_alarm_phase else "#30252A"
                     item.setBackground(QColor(background))
                     item.setForeground(QColor("#FFFFFF"))
                 elif column == 3:
@@ -2927,7 +2863,7 @@ class RobotStatusPage(QWidget):
     def _render_joint_alarm_rows(self):
         for row in range(self.joint_table.rowCount()):
             if row in self.joint_alarm_rows:
-                background = "#E00020" if self.joint_alarm_phase else "#30070D"
+                background = "#65303A" if self.joint_alarm_phase else "#30252A"
                 foreground = "#FFFFFF"
                 for column in range(self.joint_table.columnCount()):
                     item = self.joint_table.item(row, column)
@@ -3435,7 +3371,6 @@ class RobotStatusPage(QWidget):
         stage = data.get("stage", "--")
         mode = "REAL EXECUTION" if data.get("execute_enabled") else "DRY RUN"
         self._update_config_display(data.get("config"), data.get("config_path"), runtime=True)
-        self._update_joint_limit_table(data)
         self._evaluate_robot_health(data)
         self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")
         self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
@@ -3687,6 +3622,7 @@ class RobotStatusPage(QWidget):
 
         servo_before = data.get("servo_before_pose")
         servo_after = data.get("servo_after_pose")
+        servo_current = data.get("servo_current_pose")
         servo_delta = data.get("servo_pose_delta")
         servo_performed = bool(data.get("servo_correction_performed"))
         servo_command_count = int(data.get("servo_command_count") or 0)
@@ -3713,10 +3649,45 @@ class RobotStatusPage(QWidget):
             "POST-SERVO TCP POSE / CHANGE  |  "
             f"{servo_state}  |  NONZERO COMMANDS: {servo_command_count}"
         )
+        # Keep the last complete Servo result visible between waypoints.
+        # During an active correction, replace AFTER/DELTA with the live measured
+        # TCP pose and its displacement from the captured BEFORE pose.
+        valid_pose = lambda value: isinstance(value, list) and len(value) == 7
+        if valid_pose(servo_before):
+            if stage == "SERVO_CORRECTION" or valid_pose(servo_after):
+                after_for_display = (
+                    servo_current if stage == "SERVO_CORRECTION" and valid_pose(servo_current)
+                    else servo_after
+                )
+                if valid_pose(after_for_display):
+                    self.servo_display_snapshot = {
+                        "before": list(servo_before),
+                        "after": list(after_for_display),
+                        "delta": (
+                            list(servo_delta)
+                            if after_for_display is servo_after and valid_pose(servo_delta)
+                            else [
+                                float(after_for_display[i]) - float(servo_before[i])
+                                for i in range(3)
+                            ] + [
+                                float(
+                                    (-after_for_display[i] if sum(
+                                        float(a) * float(b)
+                                        for a, b in zip(servo_before[3:7], after_for_display[3:7])
+                                    ) < 0.0 else after_for_display[i]) - float(servo_before[i])
+                                )
+                                for i in range(3, 7)
+                            ]
+                        ),
+                    }
+        snapshot = self.servo_display_snapshot or {}
+        display_before = snapshot.get("before")
+        display_after = snapshot.get("after")
+        display_delta = snapshot.get("delta")
         for row, field in enumerate(self.POSE_FIELDS):
-            before = servo_before[row] if isinstance(servo_before, list) and len(servo_before) == 7 else None
-            after = servo_after[row] if isinstance(servo_after, list) and len(servo_after) == 7 else None
-            delta = servo_delta[row] if isinstance(servo_delta, list) and len(servo_delta) == 7 else None
+            before = display_before[row] if valid_pose(display_before) else None
+            after = display_after[row] if valid_pose(display_after) else None
+            delta = display_delta[row] if valid_pose(display_delta) else None
             if row < 3:
                 before_text = self._fmt(before * 1000.0 if before is not None else None, 2)
                 after_text = self._fmt(after * 1000.0 if after is not None else None, 2)

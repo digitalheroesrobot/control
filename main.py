@@ -275,6 +275,14 @@ def create_terminal_runner(job_key, command, working_directory):
     exit_path = TERMINAL_SESSION_DIR / f"{safe_key}.exit"
     wrapper_pid_path = TERMINAL_SESSION_DIR / f"{safe_key}.wrapper.pid"
 
+    existing_pgid = read_terminal_pid(pid_path)
+    existing_wrapper = read_terminal_wrapper_pid(pid_path)
+    if terminal_process_group_exists(existing_pgid) or existing_wrapper is not None:
+        raise RuntimeError(
+            f"Previous terminal session for '{safe_key}' is still alive "
+            f"(process group={existing_pgid}, wrapper={existing_wrapper})."
+        )
+
     pid_path.unlink(missing_ok=True)
     exit_path.unlink(missing_ok=True)
     wrapper_pid_path.unlink(missing_ok=True)

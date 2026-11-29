@@ -2601,19 +2601,33 @@ class RobotStatusPage(QWidget):
     def _stop_telemetry_reader(self):
         process = self.telemetry_process
         self.telemetry_process = None
-        if process is None or process.poll() is not None:
+        if process is None:
             return
+        # Popen starts a dedicated session, so stop the whole ros2 topic-echo
+        # process group rather than leaving its child behind.
         try:
-            process.terminate()
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            try:
+                process.terminate()
+            except OSError:
+                pass
+        try:
             process.wait(timeout=1.0)
         except subprocess.TimeoutExpired:
-            process.kill()
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, OSError):
+                try:
+                    process.kill()
+                except OSError:
+                    pass
             try:
                 process.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
                 pass
-        except OSError:
-            pass
 
     def _monitor_player(self):
         # The reader thread never touches Qt. Drain its queue here so all
@@ -2624,6 +2638,11 @@ class RobotStatusPage(QWidget):
         if running and not self.player_was_running:
             self.last_telemetry = None
             self.telemetry_buffer = ""
+            while True:
+                try:
+                    self.telemetry_queue.get_nowait()
+                except queue.Empty:
+                    break
             self.telemetry_status.setText("PLAYER RUNNING  /  WAITING FOR FIRST TELEMETRY")
             self.stage_label.setText("STAGE: --")
             self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")

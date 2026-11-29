@@ -3889,6 +3889,167 @@ class MainWindow(QMainWindow):
 
 
 # ============================================================
+# STARTUP ROS / RVIZ CLEANUP
+# ============================================================
+
+def cleanup_existing_ros_processes():
+    """
+    Remove pre-existing user-session ROS 2 / RViz processes before building
+    the Control Station UI. This intentionally covers all ROS distributions
+    and OpenArmX workspace processes, not just launches started by this GUI.
+    """
+    current_pid = os.getpid()
+
+    # Never signal the Control Station itself or any of its ancestors
+    # (for example, the terminal shell that launched this Python program).
+    protected = {current_pid}
+    cursor = current_pid
+    while cursor > 1:
+        try:
+            stat_text = Path(f"/proc/{cursor}/stat").read_text()
+            tail = stat_text[stat_text.rfind(")") + 2:].split()
+            parent_pid = int(tail[1])
+        except (OSError, ValueError, IndexError):
+            break
+        if parent_pid <= 1 or parent_pid in protected:
+            break
+        protected.add(parent_pid)
+        cursor = parent_pid
+
+    markers = (
+        "/opt/ros/",
+        "/ros2",
+        "ros2cli",
+        "ros2_daemon",
+        "rviz",
+        "move_group",
+        "moveit",
+        "robot_state_publisher",
+        "joint_state_publisher",
+        "controller_manager",
+        "ros2_control_node",
+        "servo_node",
+        "static_transform_publisher",
+        "tf2",
+        "openarmx_ws/",
+        "openarmx_",
+    )
+
+    process_info = {}
+    try:
+        entries = list(Path("/proc").iterdir())
+    except OSError as exc:
+        raise RuntimeError(f"Cannot inspect /proc for existing ROS processes: {exc}") from exc
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid <= 1 or pid in protected:
+            continue
+        try:
+            raw = (entry / "cmdline").read_bytes()
+            if not raw:
+                continue
+            cmdline = raw.replace(b"\\x00", b" ").decode("utf-8", errors="replace")
+            if not any(marker in cmdline for marker in markers):
+                continue
+            stat_text = (entry / "stat").read_text()
+            tail = stat_text[stat_text.rfind(")") + 2:].split()
+            state = tail[0]
+            ppid = int(tail[1])
+            if state == "Z":
+                continue
+            process_info[pid] = {"ppid": ppid, "cmdline": cmdline[:240]}
+        except (OSError, ValueError, IndexError):
+            # Process exited while /proc was being inspected.
+            continue
+
+    if not process_info:
+        print("[STARTUP CLEANUP] No existing ROS 2 / RViz processes found.", flush=True)
+        return 0
+
+    # Include descendants of ROS launch processes so launch shells and nodes
+    # cannot survive after their parent process is stopped.
+    selected = set(process_info)
+    changed = True
+    while changed:
+        changed = False
+        for pid, info in process_info.items():
+            if info["ppid"] in selected and pid not in selected:
+                selected.add(pid)
+                changed = True
+
+    ordered = sorted(selected, reverse=True)
+    print(
+        f"[STARTUP CLEANUP] Found {len(ordered)} existing ROS 2 / RViz processes. "
+        "Stopping them before opening the Control Station...",
+        flush=True,
+    )
+    for pid in ordered:
+        print(
+            f"[STARTUP CLEANUP] PID {pid}: {process_info.get(pid, {}).get('cmdline', 'child process')}",
+            flush=True,
+        )
+
+    def still_alive():
+        alive = set()
+        for pid in selected:
+            try:
+                stat_text = Path(f"/proc/{pid}/stat").read_text()
+                state = stat_text[stat_text.rfind(")") + 2:].split()[0]
+                if state != "Z":
+                    alive.add(pid)
+            except (OSError, IndexError):
+                pass
+        return alive
+
+    # Graceful ROS shutdown first, then terminate, then force-kill only the
+    # remaining PIDs identified by the process scan above.
+    for sig, timeout in (
+        (signal.SIGINT, 6.0),
+        (signal.SIGTERM, 3.0),
+        (signal.SIGKILL, 2.0),
+    ):
+        for pid in tuple(still_alive()):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+            except PermissionError as exc:
+                print(
+                    f"[STARTUP CLEANUP] Permission denied for PID {pid}: {exc}",
+                    flush=True,
+                )
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if not still_alive():
+                break
+            time.sleep(0.05)
+
+    remaining = still_alive()
+    if remaining:
+        descriptions = []
+        for pid in sorted(remaining):
+            descriptions.append(
+                f"PID {pid}: {process_info.get(pid, {}).get('cmdline', 'unknown process')}"
+            )
+        raise RuntimeError(
+            "Some ROS 2 / RViz processes could not be stopped. "
+            "Control Station startup is blocked to prevent duplicate ROS graphs:\\n"
+            + "\\n".join(descriptions)
+        )
+
+    print(
+        f"[STARTUP CLEANUP] Verified: all {len(selected)} detected ROS 2 / RViz "
+        "processes have stopped.",
+        flush=True,
+    )
+    return len(selected)
+
+
+# ============================================================
 # APPLICATION ENTRY
 # ============================================================
 
@@ -3896,6 +4057,19 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
+
+    try:
+        cleanup_existing_ros_processes()
+    except Exception as exc:
+        QMessageBox.critical(
+            None,
+            "ROS / RVIZ CLEANUP FAILED",
+            "The Control Station cannot start because existing ROS 2 / RViz "
+            "processes could not be confirmed stopped.\\n\\n"
+            f"{exc}\\n\\n"
+            "Close the remaining processes manually and start the Control Station again."
+        )
+        return 1
 
     window = MainWindow()
     window.show()

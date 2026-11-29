@@ -604,6 +604,12 @@ class DevicePage(QWidget):
         motor_button_row.addWidget(self.motor_manager_button, 1)
         main.addLayout(motor_button_row)
 
+        device_terminal_panel = HUDPanel("INTEGRATED DEVICE TERMINAL")
+        self.terminal_output = EmbeddedTerminal(self)
+        self.terminal_output.setMinimumHeight(150)
+        device_terminal_panel.add_widget(self.terminal_output)
+        main.addWidget(device_terminal_panel)
+
         # USB presence is polled continuously: green = both adapters detected.
         # Blue = Linux CAN interfaces configured as classic CAN at 1 Mbps and UP.
         self.refresh_timer = QTimer(self)
@@ -612,9 +618,8 @@ class DevicePage(QWidget):
         self.refresh_status()
 
     def write_terminal(self, message):
-        # Diagnostic messages go to the application process log; command output
-        # is shown in the dedicated external terminal window for that job.
         self.log_callback(str(message))
+        self.terminal_output.append_output(f"[DEVICE CONNECTION] {message}\n")
         print(f"[DEVICE CONNECTION] {message}", flush=True)
 
     def open_motor_calibration(self):
@@ -969,21 +974,16 @@ exit 0
 """
 
         try:
-            runner, self.can_pid_file, self.can_exit_file = create_terminal_runner(
-                "device_can_setup", script, Path.home()
-            )
-            terminal = shutil.which("gnome-terminal")
             self.connect_button.setEnabled(False)
-            self.connect_button.setText("CAN SETUP TERMINAL RUNNING...")
-            self.connection_message.setText("CONFIGURING CAN0 AND CAN1 — SEE TERMINAL")
+            self.connect_button.setText("CAN SETUP RUNNING...")
+            self.connection_message.setText("CONFIGURING CAN0 AND CAN1 — SEE INTEGRATED TERMINAL")
             self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
-            self.can_process = QProcess(self)
+            self.can_process = start_embedded_command(
+                self, script, Path.home(), self.terminal_output, "CAN INTERFACE SETUP"
+            )
             self.can_process.finished.connect(self.on_can_process_finished)
             self.can_process.errorOccurred.connect(self.on_can_process_error)
-            self.can_process.start(
-                terminal,
-                ["--wait", "--title=OPENARMX CAN INTERFACE SETUP", "--", "bash", str(runner)]
-            )
+            self.can_process.start("setsid", ["bash", "-lc", script])
         except Exception as exc:
             self.connect_button.setEnabled(True)
             self.connect_button.setText("CONNECT BOTH CAN INTERFACES")
@@ -1064,19 +1064,17 @@ exit 0
 
     def shutdown_all(self):
         """Stop every child application/terminal launched from this page."""
-        can_pid = read_terminal_pid(self.can_pid_file) if self.can_pid_file else None
-        can_wrapper = read_terminal_wrapper_pid(self.can_pid_file)
-        if can_pid:
+        can_pid = (
+            int(self.can_process.processId())
+            if self.can_process is not None
+            and self.can_process.state() != QProcess.ProcessState.NotRunning else None
+        )
+        if can_pid and can_pid > 1:
             stop_terminal_process_group(can_pid, graceful_seconds=2.0)
-        elif can_wrapper:
-            stop_terminal_wrapper(can_wrapper, graceful_seconds=7.0)
-        if self.can_process is not None and (
-            self.can_process.state() != QProcess.ProcessState.NotRunning
-            or can_pid is not None or can_wrapper is not None
-        ):
+        if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
             self.can_process.waitForFinished(4000)
             if self.can_process.state() != QProcess.ProcessState.NotRunning:
-                self.can_process.terminate()
+                self.can_process.kill()
                 self.can_process.waitForFinished(1500)
 
         for process, pid_file in (

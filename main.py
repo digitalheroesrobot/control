@@ -2018,7 +2018,10 @@ class RobotStatusPage(QWidget):
         ]
         self.detail_text.setPlainText("\n".join(details))
 
-        row_index = int(data.get("csv_index") or 0) - 1
+        # csv_line is the original physical file line, so it remains
+        # authoritative even when the player groups non-contiguous IDs.
+        csv_line = int(data.get("csv_line") or 0)
+        row_index = csv_line - 2 if csv_line >= 2 else -1
         if 0 <= row_index < self.waypoint_table.rowCount():
             self.waypoint_table.selectRow(row_index)
             item = self.waypoint_table.item(row_index, 0)

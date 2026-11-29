@@ -21,6 +21,7 @@ import csv
 import json
 import math
 import os
+import queue
 import re
 import shlex
 import time
@@ -37,6 +38,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -2065,11 +2067,12 @@ class RobotStatusPage(QWidget):
         self.telemetry_buffer = ""
         self.last_telemetry = None
         self.player_was_running = False
-        self.telemetry_process = QProcess(self)
-        self.telemetry_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        # Telemetry is polled from the page timer rather than handled in a
-        # QProcess readyRead callback. This avoids re-entrant PySide6 wrapper
-        # destruction while the status widgets are being updated.
+        # Use a plain subprocess reader thread for ROS telemetry. The worker
+        # only transfers text lines through a thread-safe queue; all Qt widget
+        # updates remain on the GUI thread's QTimer.
+        self.telemetry_process = None
+        self.telemetry_queue = queue.Queue(maxsize=2000)
+        self.telemetry_thread = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -2547,11 +2550,75 @@ class RobotStatusPage(QWidget):
             self.waypoint_table.setRowCount(0)
             self.csv_summary.setText(f"CSV LOAD ERROR: {exc}")
 
+    def _start_telemetry_reader(self):
+        command = (
+            "source /opt/ros/humble/setup.bash && "
+            "source ~/openarmx_ws/install/setup.bash && "
+            f"ros2 topic echo {self.TELEMETRY_TOPIC} std_msgs/msg/String --field data"
+        )
+        try:
+            process = subprocess.Popen(
+                ["bash", "-lc", command],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self.telemetry_status.setText(f"TELEMETRY START ERROR: {exc}")
+            self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
+            return
+
+        self.telemetry_process = process
+        output_queue = self.telemetry_queue
+
+        def pump_output():
+            try:
+                if process.stdout is not None:
+                    for output_line in process.stdout:
+                        try:
+                            output_queue.put_nowait(output_line)
+                        except queue.Full:
+                            try:
+                                output_queue.get_nowait()
+                            except queue.Empty:
+                                pass
+                            try:
+                                output_queue.put_nowait(output_line)
+                            except queue.Full:
+                                pass
+            except (OSError, ValueError):
+                pass
+
+        self.telemetry_thread = threading.Thread(
+            target=pump_output,
+            name="openarmx-telemetry-reader",
+            daemon=True,
+        )
+        self.telemetry_thread.start()
+
+    def _stop_telemetry_reader(self):
+        process = self.telemetry_process
+        self.telemetry_process = None
+        if process is None or process.poll() is not None:
+            return
+        try:
+            process.terminate()
+            process.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            try:
+                process.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        except OSError:
+            pass
+
     def _monitor_player(self):
-        # Read and parse telemetry on the GUI timer's normal event-loop turn.
-        # Do not mutate Qt widgets from QProcess readyRead callbacks.
-        if self.telemetry_process.state() != QProcess.ProcessState.NotRunning:
-            self._read_telemetry()
+        # The reader thread never touches Qt. Drain its queue here so all
+        # parsing and widget updates happen in the GUI thread.
+        self._read_telemetry()
         player = self.robot_control_page.csv_process if self.robot_control_page else None
         running = player is not None and player.state() != QProcess.ProcessState.NotRunning
         if running and not self.player_was_running:
@@ -2561,21 +2628,15 @@ class RobotStatusPage(QWidget):
             self.stage_label.setText("STAGE: --")
             self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
         self.player_was_running = running
-        echo_running = self.telemetry_process.state() != QProcess.ProcessState.NotRunning
+        echo_running = (
+            self.telemetry_process is not None
+            and self.telemetry_process.poll() is None
+        )
         if running and not echo_running:
-            command = (
-                "source /opt/ros/humble/setup.bash && "
-                "source ~/openarmx_ws/install/setup.bash && "
-                f"ros2 topic echo {self.TELEMETRY_TOPIC} std_msgs/msg/String --field data"
-            )
-            self.telemetry_process.setProgram("bash")
-            self.telemetry_process.setArguments(["-lc", command])
-            self.telemetry_process.start()
+            self._start_telemetry_reader()
             self.telemetry_status.setText("PLAYER RUNNING  /  CONNECTING TELEMETRY")
         elif not running and echo_running:
-            self.telemetry_process.terminate()
-            if not self.telemetry_process.waitForFinished(1000):
-                self.telemetry_process.kill()
+            self._stop_telemetry_reader()
         if not running and self.last_telemetry is None:
             self.telemetry_status.setText("PLAYER TELEMETRY: WAITING FOR CSV PLAYER")
 
@@ -2588,20 +2649,12 @@ class RobotStatusPage(QWidget):
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
 
     def _read_telemetry(self):
-        try:
-            raw = self.telemetry_process.readAllStandardOutput()
-            data = bytes(raw).decode("utf-8", errors="replace")
-        except (RuntimeError, TypeError, ValueError):
-            return
-        if data:
-            self.telemetry_buffer += data
-        # Bound memory if ros2 topic echo emits non-JSON diagnostics without
-        # line breaks for an extended period.
-        if len(self.telemetry_buffer) > 2_000_000:
-            self.telemetry_buffer = self.telemetry_buffer[-500_000:]
-        while "\n" in self.telemetry_buffer:
-            line, self.telemetry_buffer = self.telemetry_buffer.split("\n", 1)
-            line = line.strip()
+        while True:
+            try:
+                line = self.telemetry_queue.get_nowait()
+            except queue.Empty:
+                break
+            line = str(line).strip()
             if not line:
                 continue
             json_start = line.find("{")
@@ -2730,11 +2783,7 @@ class RobotStatusPage(QWidget):
     def shutdown(self):
         if hasattr(self, "monitor_timer"):
             self.monitor_timer.stop()
-        if self.telemetry_process.state() != QProcess.ProcessState.NotRunning:
-            self.telemetry_process.terminate()
-            if not self.telemetry_process.waitForFinished(1500):
-                self.telemetry_process.kill()
-                self.telemetry_process.waitForFinished(1000)
+        self._stop_telemetry_reader()
 
     def closeEvent(self, event):
         self.shutdown()

@@ -1460,7 +1460,7 @@ class RobotControlPage(PlaceholderPage):
             wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(process_attribute))
             if wrapper_pid:
                 self.write_terminal(
-                    f"Command PGID is not ready; asking terminal wrapper {wrapper_pid} to exit.", mode_name
+                    f"Command PGID is not ready; stopping managed launcher {wrapper_pid} to exit.", mode_name
                 )
                 try:
                     os.kill(wrapper_pid, signal.SIGTERM)
@@ -1470,7 +1470,7 @@ class RobotControlPage(PlaceholderPage):
                     500, lambda attr=process_attribute: self._wait_for_process_group_and_stop(attr, 0)
                 )
                 return
-            self.write_terminal("Waiting for the external terminal to publish its process-group ID.", mode_name)
+            self.write_terminal("Waiting for the managed process to publish its process-group ID.", mode_name)
             QTimer.singleShot(
                 100, lambda attr=process_attribute: self._wait_for_process_group_and_stop(attr, 0)
             )
@@ -1590,8 +1590,7 @@ class RobotControlPage(PlaceholderPage):
 
         process = getattr(self, process_attribute)
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            # This is the gnome-terminal --wait client, not the ROS process.
-            # Let the wrapper EXIT trap close its window after child cleanup.
+            # This QProcess owns the managed command; wait for it after group cleanup.
             process.waitForFinished(6000)
             if process.state() != QProcess.ProcessState.NotRunning:
                 process.terminate()
@@ -1620,7 +1619,7 @@ class RobotControlPage(PlaceholderPage):
             return
 
         self.write_terminal(
-            f"External terminal closed: terminal_exit={exit_code}, status={exit_status}.",
+            f"Managed command finished: exit_code={exit_code}, status={exit_status}.",
             mode_name
         )
 
@@ -1679,12 +1678,11 @@ class RobotControlPage(PlaceholderPage):
             )
         else:
             self._set_launch_button_state(process_attribute, False)
-            status_label.setText("STATUS: TERMINAL LAUNCH ERROR")
+            status_label.setText("STATUS: PROCESS LAUNCH ERROR")
 
     def shutdown_all(self, graceful_timeout=15.0):
         """
-        Stop all ROS jobs started by this page and wait for their terminal
-        wrappers to exit. SIGINT is sent first; TERM/KILL are final fallbacks.
+        Stop all ROS jobs started by this page. SIGINT is sent first; TERM/KILL are final fallbacks.
         """
         self._closing = True
         attributes = (
@@ -1692,8 +1690,7 @@ class RobotControlPage(PlaceholderPage):
             "real_process", "sim_process"
         )
 
-        # Give a just-opened terminal a short opportunity to publish its real
-        # command PGID. Never use the gnome-terminal client PID as a substitute.
+        # Give just-started commands a short opportunity to publish their process ID.
         pid_deadline = time.monotonic() + 2.0
         while time.monotonic() < pid_deadline:
             QApplication.processEvents()
@@ -3332,7 +3329,7 @@ class MainWindow(QMainWindow):
                 self,
                 "SHUT DOWN OPENARMX CONTROL STATION",
                 "Closing the Control Station will stop all jobs launched by this application, "
-                "including their ROS 2 process groups and external terminal windows.\n\n"
+                "including their ROS 2 process groups and embedded terminal sessions.\n\n"
                 "Active jobs:\n• " + "\n• ".join(active) +
                 "\n\nContinue with complete shutdown?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

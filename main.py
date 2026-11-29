@@ -2840,7 +2840,7 @@ class RobotStatusPage(QWidget):
                 if item is None:
                     continue
                 if row in self.tcp_alarm_rows:
-                    background = "#65303A" if self.tcp_alarm_phase else "#30252A"
+                    background = QColor(210, 45, 65, 92) if self.tcp_alarm_phase else QColor(110, 35, 45, 48)
                     item.setBackground(QColor(background))
                     item.setForeground(QColor("#FFFFFF"))
                 elif column == 3:
@@ -2863,7 +2863,7 @@ class RobotStatusPage(QWidget):
     def _render_joint_alarm_rows(self):
         for row in range(self.joint_table.rowCount()):
             if row in self.joint_alarm_rows:
-                background = "#65303A" if self.joint_alarm_phase else "#30252A"
+                background = QColor(210, 45, 65, 92) if self.joint_alarm_phase else QColor(110, 35, 45, 48)
                 foreground = "#FFFFFF"
                 for column in range(self.joint_table.columnCount()):
                     item = self.joint_table.item(row, column)

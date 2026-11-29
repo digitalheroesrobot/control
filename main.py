@@ -36,7 +36,8 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QScrollArea
 
-from PySide6.QtCore import Qt, QTimer, QProcess
+from PySide6.QtCore import Qt, QTimer, QProcess, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -1752,7 +1753,14 @@ class ParametersPage(QWidget):
             f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
         )
         self.apply_runtime_button.clicked.connect(self.apply_runtime)
-        self.build_button = QPushButton("BUILD CONFIG")
+
+        self.open_source_button = QPushButton("OPEN HARDWARE SOURCE")
+        self.open_source_button.setStyleSheet(
+            f"color: {COLORS['yellow']}; border: 1px solid {COLORS['yellow']};"
+        )
+        self.open_source_button.clicked.connect(self.open_hardware_source)
+
+        self.build_button = QPushButton("BUILD HARDWARE")
         self.build_button.setStyleSheet(
             f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
         )
@@ -1765,6 +1773,7 @@ class ParametersPage(QWidget):
         self.restart_verify_button.setEnabled(False)
         actions.addWidget(self.load_runtime_button, 1)
         actions.addWidget(self.apply_runtime_button, 1)
+        actions.addWidget(self.open_source_button, 1)
         actions.addWidget(self.build_button, 1)
         actions.addWidget(self.restart_verify_button, 1)
         outer.addLayout(actions)
@@ -1970,23 +1979,6 @@ class ParametersPage(QWidget):
             f"Cannot locate {source_name} under {self.WORKSPACE / 'src'}."
         )
 
-    @staticmethod
-    def _replace_gain_array(source, variable, values):
-        pattern = rf"({re.escape(variable)}\s*=\s*\{{)([^}}]+)(\}}\s*;)"
-        match = re.search(pattern, source)
-        if not match:
-            raise RuntimeError(f"Could not find {variable} initializer in hardware source.")
-        original_items = [item.strip() for item in match.group(2).split(",") if item.strip()]
-        if len(original_items) != 8:
-            raise RuntimeError(
-                f"{variable} must contain 8 entries (7 arm joints + gripper); "
-                f"found {len(original_items)}."
-            )
-        replacement_items = [f"{float(value):.6f}" for value in values]
-        replacement_items.append(original_items[7])  # Preserve the source gripper J8 gain.
-        replacement = match.group(1) + ", ".join(replacement_items) + match.group(3)
-        return source[:match.start()] + replacement + source[match.end():]
-
     def _stop_reconfiguration_processes(self):
         """Request graceful shutdown; never force-kill robot or player processes."""
         stopped = []
@@ -2054,39 +2046,37 @@ class ParametersPage(QWidget):
         else:
             self._log("Real Robot restart was cancelled or could not be started.")
 
+    def open_hardware_source(self):
+        """Open the actual V10 hardware C++ source in the desktop's default editor."""
+        try:
+            source_path = self._find_hardware_source()
+            opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(source_path)))
+            if not opened:
+                raise RuntimeError(
+                    "The desktop could not open the source file. "
+                    "Check that a default text editor is installed."
+                )
+            self._log(f"Opened hardware source in the default editor: {source_path}")
+            self.status.setText("STATUS: HARDWARE SOURCE OPENED — EDIT KP/KD DEFAULT ARRAYS, SAVE, THEN BUILD")
+        except Exception as exc:
+            self._log(f"OPEN SOURCE ERROR: {exc}")
+            QMessageBox.critical(self, "Open Hardware Source Failed", str(exc))
+
     def build_config(self):
-        values = self._values()
-        workspace = self.WORKSPACE
+        """Build the manually edited hardware source without rewriting its KP/KD arrays."""
         source_path = None
-        original_source = None
         source_backup = None
 
-        # The hardware C++ source contains one common default gain array,
-        # instantiated separately by both arm hardware components. Runtime
-        # values can differ per arm, but a single compiled default cannot.
-        for kind in ("kp", "kd"):
-            if any(
-                abs(a - b) > 1e-9
-                for a, b in zip(values["left"][kind], values["right"][kind])
-            ):
-                QMessageBox.warning(
-                    self, "Different Left / Right Defaults",
-                    "The current v10_simple_hardware.cpp source defines one shared KP/KD "
-                    "default array for both arm instances. BUILD CONFIG therefore requires "
-                    "matching LEFT and RIGHT values. You may still apply different values "
-                    "to the running arms using APPLY TO RUNNING HARDWARE."
-                )
-                return
-
         answer = QMessageBox.warning(
-            self, "BUILD REAL ROBOT KP/KD CONFIGURATION",
-            "This operation will:\n"
-            "1. Back up the current KP/KD editor configuration.\n"
-            "2. Gracefully stop CSV Servo Player, Left Servo, Real Robot and Motor Manager if running.\n"
-            "3. Update the V10 hardware C++ default KP/KD arrays (J1–J7 only; preserve gripper J8).\n"
-            "4. Build openarmx_hardware.\n\n"
-            "The robot must be stationary. Keep the physical E-stop accessible.\n"
-            "The GUI will NOT automatically restart motion/player processes.",
+            self, "BUILD OPENARMX HARDWARE",
+            "This operation will:\\n"
+            "1. Locate the current v10_simple_hardware.cpp source file.\\n"
+            "2. Create a timestamped backup of that source file.\\n"
+            "3. Gracefully stop CSV Servo Player, Back Home, Left Servo, Real Robot and Motor Manager if running.\\n"
+            "4. Build the existing openarmx_hardware source with colcon.\\n\\n"
+            "IMPORTANT: The GUI will NOT edit or overwrite any KP/KD values in the C++ file.\\n"
+            "First use OPEN HARDWARE SOURCE, edit kp_values_ / kd_values_ manually, save the file, then build.\\n\\n"
+            "The robot must be stationary. Keep the physical E-stop accessible.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -2094,25 +2084,22 @@ class ParametersPage(QWidget):
             return
 
         try:
-            # Every BUILD creates a recoverable version before touching source.
-            config_backup = self._write_backup(values, "automatic_pre_build")
             source_path = self._find_hardware_source()
             original_source = source_path.read_text(encoding="utf-8")
+            if "kp_values_" not in original_source or "kd_values_" not in original_source:
+                raise RuntimeError(
+                    "The selected source does not contain both kp_values_ and kd_values_. "
+                    "No build was started."
+                )
+
             source_backup = source_path.with_name(
                 source_path.name + ".backup_" + datetime.now().strftime("%Y%m%d_%H%M%S")
             )
-            source_backup.write_text(original_source, encoding="utf-8")
+            shutil.copy2(source_path, source_backup)
+            self._log(f"Hardware source: {source_path}")
+            self._log(f"Pre-build source backup: {source_backup}")
 
             stopped = self._stop_reconfiguration_processes()
-            updated = self._replace_gain_array(original_source, "kp_values_", values["left"]["kp"])
-            updated = self._replace_gain_array(updated, "kd_values_", values["left"]["kd"])
-
-            # The C++ defaults are shared by both arm hardware instances.
-            # Verify that this source declares one common 8-entry default array.
-            source_path.write_text(updated, encoding="utf-8")
-            self._log(f"Updated hardware source: {source_path}")
-            self._log(f"Source backup: {source_backup}")
-            self._log(f"KP/KD config backup: {config_backup.name}")
             if stopped:
                 self._log("Gracefully stopped: " + ", ".join(stopped))
 
@@ -2121,9 +2108,10 @@ class ParametersPage(QWidget):
                 "colcon build --symlink-install --packages-select openarmx_hardware "
                 "--cmake-args -DPython3_EXECUTABLE=/usr/bin/python3"
             )
+            self._log("Starting colcon build for the manually edited hardware source...")
             result = subprocess.run(
                 ["bash", "-lc", command],
-                cwd=str(workspace),
+                cwd=str(self.WORKSPACE),
                 env=self._ros_env(),
                 capture_output=True,
                 text=True,
@@ -2133,34 +2121,28 @@ class ParametersPage(QWidget):
             self._log(result.stdout[-12000:] if result.stdout else "")
             if result.returncode != 0:
                 raise RuntimeError(
-                    "colcon build failed. Source and config backups were preserved.\n" +
+                    "colcon build failed. The edited source and its pre-build backup were preserved.\\n" +
                     (result.stderr[-5000:] if result.stderr else result.stdout[-5000:])
                 )
 
             self.status.setText(
-                "STATUS: BUILD SUCCESS — SOURCE DEFAULTS UPDATED; RESTART REAL ROBOT TO LOAD THEM"
+                "STATUS: BUILD SUCCESS — RESTART REAL ROBOT TO LOAD COMPILED DEFAULTS"
             )
             self.restart_verify_button.setEnabled(True)
             QMessageBox.information(
                 self, "HARDWARE BUILD COMPLETE",
-                "openarmx_hardware build completed successfully.\n\n"
-                "The C++ defaults are now updated for both arms (J1–J7); gripper J8 was preserved.\n"
-                "Source and KP/KD configuration backups were created.\n\n"
-                "Source changes take effect only after the Real Robot hardware process is restarted. "
-                "Start the Real Robot from ROBOT CONTROL, then use READ RUNTIME KP/KD to verify the "
-                "28 ROS parameter values. This is ROS parameter-store verification, not motor-firmware feedback."
+                "openarmx_hardware build completed successfully.\\n\\n"
+                "The C++ source was compiled exactly as saved; the GUI did not modify KP/KD arrays.\\n"
+                f"Source backup:\\n{source_backup}\\n\\n"
+                "The new compiled defaults take effect after the Real Robot hardware process is restarted. "
+                "Use RESTART REAL ROBOT + VERIFY, then READ RUNTIME KP/KD. "
+                "Runtime readback verifies ROS parameter values, not motor-firmware feedback."
             )
         except Exception as exc:
-            self.status.setText("STATUS: BUILD / CONFIGURATION FAILED — CHECK LOG")
+            self.status.setText("STATUS: HARDWARE BUILD FAILED — CHECK LOG")
             self._log(f"BUILD ERROR: {exc}")
-            # Restore source if the edit/build path failed before a successful build.
-            if source_path is not None and original_source is not None:
-                try:
-                    source_path.write_text(original_source, encoding="utf-8")
-                    self._log("Restored original hardware source after failed build.")
-                except Exception as restore_exc:
-                    self._log(f"WARNING: automatic source restore failed: {restore_exc}")
-            QMessageBox.critical(self, "KP/KD Build Failed", str(exc))
+            QMessageBox.critical(self, "Hardware Build Failed", str(exc))
+
 
 
 

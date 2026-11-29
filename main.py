@@ -1004,7 +1004,9 @@ class RobotControlPage(PlaceholderPage):
         self.home_process = None
         self._active_csv_mode = None
         self._process_groups = {}
+        self._pid_files = {}
         self._stopping = set()
+        self._closing = False
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -1133,130 +1135,33 @@ class RobotControlPage(PlaceholderPage):
 
         self.layout().insertLayout(2, grid)
 
-        # Preserve the 60:40 environment/left-servo terminal row and add
-        # a third, dedicated full-width terminal below for CSV Servo Player.
-        terminal_area = QVBoxLayout()
-        terminal_area.setSpacing(12)
-
-        terminal_columns = QHBoxLayout()
-        terminal_columns.setSpacing(12)
-
-        self.environment_terminal = self._create_mode_terminal(
-            "SIMULATION ENV  /  REAL ROBOT ENV",
-            "Simulation and real robot ROS 2 output will appear here.",
-            self.clear_environment_terminal
-        )
-        terminal_columns.addWidget(self.environment_terminal["panel"], 3)
-
-        self.servo_terminal = self._create_mode_terminal(
-            "LEFT ARM SERVO",
-            "Left-arm Servo ROS 2 output will appear here.",
-            self.clear_servo_terminal
-        )
-        terminal_columns.addWidget(self.servo_terminal["panel"], 2)
-        terminal_area.addLayout(terminal_columns)
-
-        self.csv_terminal = self._create_mode_terminal(
-            "CSV SERVO PLAYER",
-            "CSV Servo Player dry-run and real-robot execution output will appear here.",
-            self.clear_csv_terminal
-        )
-        terminal_area.addWidget(self.csv_terminal["panel"])
-
-        self.layout().addLayout(terminal_area, 1)
-
-        self.write_terminal("ROBOT CONTROL PAGE READY.")
-        self.write_terminal("SIMULATION and REAL ROBOT share the upper-left terminal; LEFT SERVO has its own upper-right terminal; CSV SERVO PLAYER has a dedicated lower terminal.")
-
-    def _create_mode_terminal(self, title, placeholder, clear_callback):
-        panel = HUDPanel(title)
-        toolbar = QHBoxLayout()
-        toolbar.addStretch()
-        clear_button = QPushButton("CLEAR")
-        clear_button.setMinimumHeight(26)
-        clear_button.setStyleSheet(
-            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
-            "font-size: 10px; padding: 2px 10px;"
-        )
-        clear_button.clicked.connect(clear_callback)
-        toolbar.addWidget(clear_button)
-        panel.add_layout(toolbar)
-
-        output = QPlainTextEdit()
-        output.setReadOnly(True)
-        output.setMinimumHeight(150)
-        output.setMaximumBlockCount(5000)
-        output.setPlaceholderText(placeholder)
-        panel.add_widget(output)
-        return {"panel": panel, "output": output}
-
-    def _terminal_for_mode(self, mode_name):
-        if mode_name in ("SIMULATION", "REAL ROBOT"):
-            return self.environment_terminal["output"]
-        if mode_name == "LEFT SERVO":
-            return self.servo_terminal["output"]
-        if mode_name in ("CSV DRY RUN", "CSV EXECUTE", "CSV SERVO PLAYER", "BACK HOME LEFT ARM"):
-            return self.csv_terminal["output"]
-        return None
+        # ROS commands now run in one dedicated external GNOME Terminal window
+        # per action. The Control Station keeps only status labels and process IDs.
+        self.write_terminal("ROBOT CONTROL PAGE READY — external terminal sessions enabled.")
 
     def write_terminal(self, message, mode_name=None):
-        if not message:
-            return
+        if message:
+            prefix = f"[{mode_name}] " if mode_name else ""
+            print(f"{prefix}{message}", flush=True)
 
-        # Simulation and real-robot output intentionally share one terminal.
-        if mode_name is None:
-            text = str(message)
-            if text.startswith("[SIMULATION]"):
-                mode_name = "SIMULATION"
-            elif text.startswith("[REAL ROBOT]"):
-                mode_name = "REAL ROBOT"
-            elif text.startswith("[LEFT SERVO]"):
-                mode_name = "LEFT SERVO"
-            elif text.startswith("[CSV DRY RUN]"):
-                mode_name = "CSV DRY RUN"
-            elif text.startswith("[CSV EXECUTE]"):
-                mode_name = "CSV EXECUTE"
+    def _read_process_group(self, process_attribute):
+        pid_path = self._pid_files.get(process_attribute)
+        pgid = read_terminal_pid(pid_path) if pid_path else None
+        if pgid:
+            self._process_groups[process_attribute] = pgid
+        return pgid
 
-        if mode_name is None:
-            outputs = [
-                self.environment_terminal["output"],
-                self.servo_terminal["output"],
-                self.csv_terminal["output"],
-            ]
-        else:
-            target = self._terminal_for_mode(mode_name)
-            outputs = [target] if target is not None else []
-
-        for output in outputs:
-            output.appendPlainText(str(message).rstrip("\\n"))
-            scrollbar = output.verticalScrollBar()
-            scrollbar.setValue(scrollbar.maximum())
-
-    def clear_environment_terminal(self):
-        self.environment_terminal["output"].clear()
-
-    def clear_servo_terminal(self):
-        self.servo_terminal["output"].clear()
-
-    def clear_csv_terminal(self):
-        self.csv_terminal["output"].clear()
-
-    def _append_process_output(self, process, mode_name):
-        data = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace")
-        if data:
-            for line in data.splitlines():
-                self.write_terminal(f"[{mode_name}] {line}", mode_name)
-
-    def _record_process_group(self, process_attribute, process):
-        pid = int(process.processId() or 0)
-        if pid:
-            self._process_groups[process_attribute] = pid
+    def _record_process_group(self, process_attribute):
+        pgid = self._read_process_group(process_attribute)
+        process = getattr(self, process_attribute)
+        if pgid:
             _, mode_name = self._process_info(process_attribute)
-            self.write_terminal(f"[{mode_name}] Dedicated process group established: {pid}.")
-            # STOP may be clicked while QProcess is still starting. If the
-            # process group becomes known afterward, deliver the pending signal.
-            if process_attribute in self._stopping:
-                self._signal_process_group(pid, signal.SIGINT, mode_name)
+            self.write_terminal(f"Dedicated external terminal process group established: {pgid}.", mode_name)
+            return
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            QTimer.singleShot(
+                100, lambda attr=process_attribute: self._record_process_group(attr)
+            )
 
     def _process_info(self, process_attribute):
         mapping = {
@@ -1339,22 +1244,31 @@ class RobotControlPage(PlaceholderPage):
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "
-            f"cd {launch_dir} && "
             "unset GTK_PATH && "
             f"exec {command_body}"
         )
 
+        try:
+            runner_path, pid_path, _ = create_terminal_runner(
+                process_attribute, command, launch_dir
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "External Terminal Unavailable", str(exc))
+            status_label.setText("STATUS: TERMINAL LAUNCH FAILED")
+            return
+
+        self._pid_files[process_attribute] = pid_path
+        self._process_groups.pop(process_attribute, None)
+
         process = QProcess(self)
-        process.setProgram("setsid")
-        process.setArguments(["bash", "-lc", command])
+        process.setProgram(shutil.which("gnome-terminal") or "gnome-terminal")
+        process.setArguments([
+            "--wait", f"--title=OPENARMX {mode_name}",
+            "--", "bash", str(runner_path)
+        ])
         process.setWorkingDirectory(str(launch_dir))
-        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         process.started.connect(
-            lambda attr=process_attribute, p=process:
-                self._record_process_group(attr, p)
-        )
-        process.readyReadStandardOutput.connect(
-            lambda p=process, m=mode_name: self._append_process_output(p, m)
+            lambda attr=process_attribute: self._record_process_group(attr)
         )
         process.finished.connect(
             lambda exit_code, exit_status, attr=process_attribute:
@@ -1366,11 +1280,10 @@ class RobotControlPage(PlaceholderPage):
         )
 
         setattr(self, process_attribute, process)
-        self.write_terminal(f"[{mode_name}] Starting in dedicated process group:")
-        self.write_terminal(command, mode_name)
+        self.write_terminal(f"Opening a dedicated terminal window for {mode_name}.")
         process.start()
         self._set_launch_button_state(process_attribute, True)
-        status_label.setText("STATUS: STARTING...")
+        status_label.setText("STATUS: OPENING TERMINAL...")
 
     def _set_launch_button_state(self, process_attribute, running):
         if process_attribute == "sim_process":
@@ -1420,35 +1333,65 @@ class RobotControlPage(PlaceholderPage):
     def _stop_moveit(self, process_attribute):
         status_label, mode_name = self._process_info(process_attribute)
         process = getattr(self, process_attribute)
-        pgid = self._process_groups.get(process_attribute)
+        pgid = self._read_process_group(process_attribute)
 
-        if process is None and not pgid:
+        if (process is None or process.state() == QProcess.ProcessState.NotRunning) and not pgid:
             self._set_launch_button_state(process_attribute, False)
+            status_label.setText("STATUS: NOT RUNNING")
             return
         if process_attribute in self._stopping:
             return
-
-        if not pgid and process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            pgid = int(process.processId())
-            self._process_groups[process_attribute] = pgid
 
         self._stopping.add(process_attribute)
         self._set_launch_button_state(process_attribute, True)
         button = self._process_button(process_attribute)
         button.setText("STOPPING...")
         button.setEnabled(False)
-        status_label.setText("STATUS: SHUTTING DOWN ROS 2 NODES...")
-        self.write_terminal(f"[{mode_name}] Shutdown sequence started for process group {pgid}.")
+        status_label.setText("STATUS: REQUESTING ROS 2 SHUTDOWN...")
 
-        # CSV STOP & HOLD is a controlled cancellation request. Do not send
-        # SIGTERM/SIGKILL automatically: that could interrupt the player's
-        # MoveIt action-cancel and zero-velocity shutdown sequence.
-        self._signal_process_group(pgid, signal.SIGINT, mode_name)
-        if process_attribute == "csv_process":
-            status_label.setText("STATUS: STOP & HOLD REQUESTED — WAITING FOR CONTROLLER")
-            self.write_terminal(
-                "[CSV SERVO PLAYER] Graceful stop requested. Waiting for MoveIt cancellation and Servo zero-velocity shutdown."
+        if not pgid:
+            self.write_terminal("Waiting for the external terminal to publish its process-group ID.", mode_name)
+            QTimer.singleShot(
+                100, lambda attr=process_attribute: self._wait_for_process_group_and_stop(attr, 0)
             )
+            return
+
+        self._begin_process_group_stop(process_attribute, pgid)
+
+    def _wait_for_process_group_and_stop(self, process_attribute, attempt):
+        status_label, mode_name = self._process_info(process_attribute)
+        pgid = self._read_process_group(process_attribute)
+        if pgid:
+            self._begin_process_group_stop(process_attribute, pgid)
+            return
+
+        process = getattr(self, process_attribute)
+        if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            self._finalize_shutdown(process_attribute, None)
+            return
+        if attempt < 50:
+            QTimer.singleShot(
+                100, lambda attr=process_attribute, count=attempt + 1:
+                    self._wait_for_process_group_and_stop(attr, count)
+            )
+            return
+
+        self._stopping.discard(process_attribute)
+        self._set_launch_button_state(process_attribute, True)
+        button = self._process_button(process_attribute)
+        button.setText("RETRY STOP")
+        button.setEnabled(True)
+        status_label.setText("STATUS: PROCESS ID NOT AVAILABLE — RETRY STOP")
+
+    def _begin_process_group_stop(self, process_attribute, pgid):
+        status_label, mode_name = self._process_info(process_attribute)
+        self.write_terminal(f"Sending graceful SIGINT to process group {pgid}.", mode_name)
+        self._signal_process_group(pgid, signal.SIGINT, mode_name)
+
+        # CSV STOP & HOLD gives the player time to cancel its MoveIt goal and
+        # send zero Servo velocity before any escalation is considered.
+        if process_attribute == "csv_process":
+            status_label.setText("STATUS: STOP & HOLD — WAITING FOR MOVEIT / SERVO")
             QTimer.singleShot(
                 15000,
                 lambda attr=process_attribute, group=pgid:
@@ -1456,6 +1399,7 @@ class RobotControlPage(PlaceholderPage):
             )
             return
 
+        status_label.setText("STATUS: GRACEFUL SHUTDOWN REQUESTED")
         QTimer.singleShot(
             8000,
             lambda attr=process_attribute, group=pgid:
@@ -1524,37 +1468,35 @@ class RobotControlPage(PlaceholderPage):
 
     def _process_finished(self, process_attribute, exit_code, exit_status):
         status_label, mode_name = self._process_info(process_attribute)
-        process = getattr(self, process_attribute)
-        pgid = self._process_groups.get(process_attribute)
-        if pgid is None and process is not None:
-            pgid = int(process.processId() or 0)
-            if pgid:
-                self._process_groups[process_attribute] = pgid
+        pgid = self._read_process_group(process_attribute) or self._process_groups.get(process_attribute)
+
+        if self._closing:
+            self._process_groups.pop(process_attribute, None)
+            self._stopping.discard(process_attribute)
+            return
 
         self.write_terminal(
-            f"[{mode_name}] Launcher exited: code={exit_code}, status={exit_status}."
+            f"External terminal closed: terminal_exit={exit_code}, status={exit_status}.",
+            mode_name
         )
 
         if process_attribute in self._stopping:
-            status_label.setText("STATUS: CLEANING UP REMAINING PROCESSES...")
-            if process_attribute == "csv_process":
-                QTimer.singleShot(
-                    500,
-                    lambda attr=process_attribute, group=pgid:
-                        self._finalize_shutdown(attr, group)
-                )
+            status_label.setText("STATUS: VERIFYING PROCESS GROUP EXIT...")
+            QTimer.singleShot(
+                300,
+                lambda attr=process_attribute, group=pgid:
+                    self._finalize_shutdown(attr, group)
+            )
             return
 
-        # A launcher can exit while a child ROS node remains. Clean the
-        # dedicated process group rather than assuming the parent exit is enough.
         if pgid:
             self._stopping.add(process_attribute)
             button = self._process_button(process_attribute)
             button.setText("CLEANING...")
             button.setEnabled(False)
-            status_label.setText("STATUS: CHECKING CHILD PROCESSES...")
+            status_label.setText("STATUS: CHECKING REMAINING ROS PROCESSES...")
             QTimer.singleShot(
-                500,
+                300,
                 lambda attr=process_attribute, group=pgid:
                     self._cleanup_after_natural_exit(attr, group)
             )
@@ -1579,11 +1521,9 @@ class RobotControlPage(PlaceholderPage):
 
     def _process_error(self, process_attribute, error):
         status_label, mode_name = self._process_info(process_attribute)
-        self.write_terminal(f"[{mode_name}] PROCESS ERROR: {error}.")
-        process = getattr(self, process_attribute)
-        pgid = int(process.processId() or 0) if process is not None else 0
+        self.write_terminal(f"EXTERNAL TERMINAL PROCESS ERROR: {error}.", mode_name)
+        pgid = self._read_process_group(process_attribute)
         if pgid:
-            self._process_groups[process_attribute] = pgid
             self._stopping.add(process_attribute)
             self._signal_process_group(pgid, signal.SIGTERM, mode_name)
             QTimer.singleShot(
@@ -1593,7 +1533,7 @@ class RobotControlPage(PlaceholderPage):
             )
         else:
             self._set_launch_button_state(process_attribute, False)
-            status_label.setText("STATUS: PROCESS ERROR")
+            status_label.setText("STATUS: TERMINAL LAUNCH ERROR")
 
     def start_backhome(self):
         if self.home_process is not None and self.home_process.state() != QProcess.ProcessState.NotRunning:

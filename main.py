@@ -2433,6 +2433,7 @@ class RobotStatusPage(QWidget):
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
         self.joint_row_severity = {}
+        self.joint_limit_excess = {}
         self.joint_feedback_source_label = QLabel(
             "FEEDBACK SOURCE: /joint_states  |  WAITING FOR FRESH ROS JOINTSTATE"
         )
@@ -2462,8 +2463,10 @@ class RobotStatusPage(QWidget):
         live_grid.addWidget(tcp_panel, 0, 1)
 
         correction_panel = HUDPanel("LAST NONZERO SERVO TWIST PUBLISHED / COMMAND FRAME")
-        self.correction_table = QTableWidget(6, 2)
-        self.correction_table.setHorizontalHeaderLabels(["PUBLISHED TWIST", "VALUE"])
+        self.correction_table = QTableWidget(6, 3)
+        self.correction_table.setHorizontalHeaderLabels(
+            ["COMMAND", "CURRENT CORRECTION", "LAST PUBLISHED"]
+        )
         self._configure_table(self.correction_table)
         correction_names = [
             "Linear X (mm/s)", "Linear Y (mm/s)", "Linear Z (mm/s)",
@@ -2472,6 +2475,7 @@ class RobotStatusPage(QWidget):
         for row, name in enumerate(correction_names):
             self.correction_table.setItem(row, 0, QTableWidgetItem(name))
             self.correction_table.setItem(row, 1, QTableWidgetItem("--"))
+            self.correction_table.setItem(row, 2, QTableWidgetItem("--"))
         correction_panel.add_widget(self.correction_table)
         self.servo_command_frame_label = QLabel("COMMAND FRAME: --")
         self.servo_command_frame_label.setObjectName("Dim")
@@ -3511,11 +3515,24 @@ class RobotStatusPage(QWidget):
                      or float(planned) > float(safe_high) + 1e-6)
             )
 
+            def range_excess(value, lower, upper):
+                if value is None or lower is None or upper is None:
+                    return 0.0
+                return max(float(lower) - float(value), float(value) - float(upper), 0.0)
+
+            actual_excess = max(
+                range_excess(actual, safe_low, safe_high),
+                range_excess(actual, physical_low, physical_high)
+            )
+            plan_excess = range_excess(planned, safe_low, safe_high)
+            joint_excess = max(actual_excess, plan_excess)
+            if joint_excess > 1e-6:
+                self.joint_limit_excess[row] = joint_excess
+
             if actual_outside_physical:
                 status, severity = "PHYSICAL LIMIT EXCEEDED", "critical"
-                alarm_rows.add(row)
             elif actual_outside_safe:
-                status, severity = "OUTSIDE SAFE RANGE", "warning"
+                status, severity = "ACTUAL OUTSIDE SAFE RANGE", "warning"
             elif plan_outside_safe:
                 status, severity = "PLAN OUTSIDE SAFE", "critical"
             elif actual is None:
@@ -3544,6 +3561,12 @@ class RobotStatusPage(QWidget):
                     item.setToolTip(tooltip)
                     if column != 0:
                         self._color_cell(self.joint_table, row, column, severity)
+        if self.joint_limit_excess:
+            worst_joint_row = max(
+                self.joint_limit_excess,
+                key=self.joint_limit_excess.get
+            )
+            alarm_rows.add(worst_joint_row)
         self.joint_alarm_rows = alarm_rows
         self.joint_alarm_phase = False
         self._render_joint_alarm_rows()
@@ -3595,11 +3618,9 @@ class RobotStatusPage(QWidget):
             and len(quaternion_errors) == 4
         ):
             magnitudes = [abs(float(value)) for value in quaternion_errors]
-            largest = max(magnitudes, default=0.0)
-            if largest > 0.0:
-                for index, magnitude in enumerate(magnitudes):
-                    if magnitude >= largest * 0.5:
-                        alarm_rows.add(index + 3)
+            largest_index = max(range(4), key=lambda index: magnitudes[index])
+            if magnitudes[largest_index] > 0.0:
+                alarm_rows.add(largest_index + 3)
         self.tcp_alarm_rows = alarm_rows
         self._render_tcp_alarm_rows()
         for row in range(self.tcp_table.rowCount()):
@@ -3627,6 +3648,8 @@ class RobotStatusPage(QWidget):
             f"  |  ORIENTATION ERROR: {self._fmt(math.degrees(oe) if oe is not None else None, 3)} deg"
         )
 
+        current_linear = data.get("linear_correction_mps")
+        current_angular = data.get("angular_correction_rps")
         linear = data.get("last_servo_linear_command_mps")
         angular = data.get("last_servo_angular_command_rps")
         command_frame = data.get("servo_command_frame") or "--"
@@ -3638,22 +3661,40 @@ class RobotStatusPage(QWidget):
             linear = [None] * 3
         if not isinstance(angular, list) or len(angular) != 3:
             angular = [None] * 3
+        if not isinstance(current_linear, list) or len(current_linear) != 3:
+            current_linear = [None] * 3
+        if not isinstance(current_angular, list) or len(current_angular) != 3:
+            current_angular = [None] * 3
         for row in range(3):
-            value = linear[row] if len(linear) > row else None
-            self._set_cell(self.correction_table, row, 1, self._fmt(value * 1000.0 if value is not None else None, 3))
+            current, sent = current_linear[row], linear[row]
+            self._set_cell(self.correction_table, row, 1,
+                self._fmt(current * 1000.0 if current is not None else None, 3))
+            self._set_cell(self.correction_table, row, 2,
+                self._fmt(sent * 1000.0 if sent is not None else None, 3))
         for row in range(3):
-            value = angular[row] if len(angular) > row else None
-            self._set_cell(self.correction_table, row + 3, 1, self._fmt(math.degrees(value) if value is not None else None, 3))
+            current, sent = current_angular[row], angular[row]
+            self._set_cell(self.correction_table, row + 3, 1,
+                self._fmt(math.degrees(current) if current is not None else None, 3))
+            self._set_cell(self.correction_table, row + 3, 2,
+                self._fmt(math.degrees(sent) if sent is not None else None, 3))
 
         servo_before = data.get("servo_before_pose")
         servo_after = data.get("servo_after_pose")
         servo_delta = data.get("servo_pose_delta")
         servo_performed = bool(data.get("servo_correction_performed"))
         servo_command_count = int(data.get("servo_command_count") or 0)
+        stage = str(data.get("stage") or "UNKNOWN")
+        if not bool(data.get("execute_enabled")):
+            servo_state = "DRY RUN - SERVO SKIPPED"
+        elif servo_performed and servo_command_count > 0:
+            servo_state = "SERVO STARTED - NONZERO COMMANDS SENT"
+        elif servo_performed:
+            servo_state = "SERVO STARTED - NO NONZERO COMMAND (CHECK ERROR / GAINS)"
+        else:
+            servo_state = f"SERVO NOT STARTED ({stage})"
         self.servo_result_label.setText(
             "POST-SERVO TCP POSE / CHANGE  |  "
-            f"SERVO {'STARTED' if servo_performed else 'NOT EXECUTED'}  |  "
-            f"NONZERO COMMANDS SENT: {servo_command_count}"
+            f"{servo_state}  |  NONZERO COMMANDS: {servo_command_count}"
         )
         for row, field in enumerate(self.POSE_FIELDS):
             before = servo_before[row] if servo_performed and isinstance(servo_before, list) and len(servo_before) == 7 else None

@@ -1201,6 +1201,9 @@ class RobotControlPage(PlaceholderPage):
         # CSV preview and real execution both switch to live telemetry as soon
         # as the player process starts.
         self.on_status_requested = None
+        # Explicit per-launch callback prevents status monitoring from relying
+        # solely on a 100 ms QProcess-state transition poll.
+        self.on_csv_started = None
 
         grid = QGridLayout()
         grid.setSpacing(12)
@@ -1491,6 +1494,14 @@ class RobotControlPage(PlaceholderPage):
                 except Exception as exc:
                     self.write_terminal(
                         f"Could not open Robot Status automatically: {exc}",
+                        mode_name
+                    )
+            if callable(self.on_csv_started):
+                try:
+                    self.on_csv_started()
+                except Exception as exc:
+                    self.write_terminal(
+                        f"Could not reset Robot Status for the new CSV session: {exc}",
                         mode_name
                     )
         status_label.setText("STATUS: OPENING TERMINAL...")
@@ -2259,6 +2270,7 @@ class RobotStatusPage(QWidget):
         self.telemetry_buffer = ""
         self.last_telemetry = None
         self.player_was_running = False
+        self.telemetry_session_started_at = 0.0
         # Use a plain subprocess reader thread for ROS telemetry. The worker
         # only transfers text lines through a thread-safe queue; all Qt widget
         # updates remain on the GUI thread's QTimer.
@@ -2912,6 +2924,45 @@ class RobotStatusPage(QWidget):
             self.waypoint_table.setRowCount(0)
             self.csv_summary.setText(f"CSV LOAD ERROR: {exc}")
 
+    def begin_player_session(self):
+        """Reset all status/progress state for every newly launched CSV run."""
+        # Stop any previous topic echo first. A new player run must get a fresh
+        # subscriber and must never consume queued output from the previous run.
+        self._stop_telemetry_reader()
+        while True:
+            try:
+                self.telemetry_queue.get_nowait()
+            except queue.Empty:
+                break
+
+        self.telemetry_session_started_at = time.time()
+        self.last_telemetry = None
+        self.telemetry_buffer = ""
+        # The launch callback is invoked after QProcess.start(); mark this
+        # session active so the polling timer does not perform a second reset.
+        self.player_was_running = True
+
+        self.telemetry_status.setText("PLAYER STARTED / WAITING FOR NEW TELEMETRY")
+        self.telemetry_status.setStyleSheet(f"color: {COLORS['cyan']};")
+        self.stage_label.setText("STAGE: INITIALIZING")
+        self.progress_bar.setValue(0)
+        self.progress_label.setText("0 / 0 WAYPOINTS")
+        self.current_point_label.setText("GROUP --  /  WAYPOINT --  /  CSV LINE --  /  INDEX --")
+        self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR THIS RUN")
+        self._set_health_state("UNKNOWN", [
+            "A new CSV player session has started.",
+            "Waiting for fresh telemetry from this execution."
+        ])
+        for table in (self.joint_table, self.tcp_table, self.correction_table):
+            for row in range(table.rowCount()):
+                for column in range(1, table.columnCount()):
+                    self._set_cell(table, row, column, "--")
+        for row in range(self.joint_limit_table.rowCount()):
+            for column in range(1, self.joint_limit_table.columnCount()):
+                self._set_cell(self.joint_limit_table, row, column, "--")
+                self._color_cell(self.joint_limit_table, row, column, "unknown")
+        self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
+
     def _start_telemetry_reader(self):
         command = (
             "source /opt/ros/humble/setup.bash && "
@@ -3051,6 +3102,15 @@ class RobotStatusPage(QWidget):
             except (json.JSONDecodeError, TypeError, ValueError):
                 continue
             if isinstance(payload, dict) and "stage" in payload:
+                # Ignore delayed output from a previous run. Player timestamps
+                # are Unix time.time() values generated on this same host.
+                stamp = payload.get("timestamp")
+                if stamp is not None:
+                    try:
+                        if float(stamp) < self.telemetry_session_started_at - 0.25:
+                            continue
+                    except (TypeError, ValueError):
+                        continue
                 self.last_telemetry = payload
                 try:
                     self.update_telemetry(payload)
@@ -3835,6 +3895,9 @@ class MainWindow(QMainWindow):
         self.robot_status_page = RobotStatusPage(self.robot_control_page)
         self.robot_control_page.on_status_requested = (
             lambda: self.tabs.setCurrentWidget(self.robot_status_page)
+        )
+        self.robot_control_page.on_csv_started = (
+            self.robot_status_page.begin_player_session
         )
         self.tabs.addTab(self.robot_status_page, "03  ROBOT STATUS")
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")

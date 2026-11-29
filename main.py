@@ -17,6 +17,7 @@
 #   it does NOT prove motor communication or robot readiness.
 # ============================================================
 
+import csv
 import json
 import os
 import re
@@ -55,6 +56,12 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QDoubleSpinBox,
     QComboBox,
+    QFileDialog,
+    QProgressBar,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
+    QAbstractItemView,
 )
 
 
@@ -1649,27 +1656,365 @@ class RobotControlPage(PlaceholderPage):
 # PAGE 03 - ROBOT STATUS
 # ============================================================
 
-class RobotStatusPage(PlaceholderPage):
+class RobotStatusPage(QWidget):
 
-    def __init__(self):
-        super().__init__(
-            "ROBOT STATUS MONITOR",
-            "REAL-TIME TELEMETRY / JOINT / TCP / MOTOR"
+    DEFAULT_CSV = (
+        Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
+        / "scene" / "scripts" / "final.csv"
+    )
+    TELEMETRY_TOPIC = "/openarmx/csv_servo_player/telemetry"
+    JOINT_NAMES = [f"openarmx_left_joint{i}" for i in range(1, 8)]
+    POSE_FIELDS = ("x", "y", "z", "qx", "qy", "qz", "qw")
+
+    def __init__(self, robot_control_page=None):
+        super().__init__()
+        self.robot_control_page = robot_control_page
+        self.csv_path = Path(os.environ.get("OPENARMX_CSV", str(self.DEFAULT_CSV))).expanduser()
+        self.csv_rows = []
+        self.telemetry_buffer = ""
+        self.last_telemetry = None
+        self.telemetry_process = QProcess(self)
+        self.telemetry_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        self.telemetry_process.readyReadStandardOutput.connect(self._read_telemetry)
+        self.telemetry_process.errorOccurred.connect(self._telemetry_error)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(10)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+        heading = QLabel("ROBOT STATUS  /  CSV SERVO LIVE MONITOR")
+        heading.setObjectName("Section")
+        layout.addWidget(heading)
+
+        top = QHBoxLayout()
+        self.telemetry_status = QLabel("PLAYER TELEMETRY: WAITING")
+        self.telemetry_status.setObjectName("Value")
+        top.addWidget(self.telemetry_status, 1)
+        self.stage_label = QLabel("STAGE: --")
+        self.stage_label.setObjectName("Dim")
+        top.addWidget(self.stage_label)
+        layout.addLayout(top)
+
+        progress_panel = HUDPanel("CSV PLAYBACK PROGRESS")
+        progress_row = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("%p%")
+        progress_row.addWidget(self.progress_bar, 1)
+        self.progress_label = QLabel("0 / 0 WAYPOINTS")
+        self.progress_label.setMinimumWidth(150)
+        progress_row.addWidget(self.progress_label)
+        progress_panel.add_layout(progress_row)
+        self.current_point_label = QLabel("GROUP --  /  WAYPOINT --  /  CSV LINE --")
+        self.current_point_label.setObjectName("Dim")
+        progress_panel.add_widget(self.current_point_label)
+        layout.addWidget(progress_panel)
+
+        live_grid = QGridLayout()
+        live_grid.setSpacing(10)
+
+        joint_panel = HUDPanel("LEFT ARM JOINT FEEDBACK  /  RAD")
+        self.joint_table = QTableWidget(7, 4)
+        self.joint_table.setHorizontalHeaderLabels(["JOINT", "ACTUAL", "TARGET", "ERROR"])
+        self._configure_table(self.joint_table)
+        for row, name in enumerate(self.JOINT_NAMES):
+            self.joint_table.setItem(row, 0, QTableWidgetItem(f"J{row + 1}"))
+            for col in range(1, 4):
+                self.joint_table.setItem(row, col, QTableWidgetItem("--"))
+        joint_panel.add_widget(self.joint_table)
+        live_grid.addWidget(joint_panel, 0, 0)
+
+        tcp_panel = HUDPanel("TCP TARGET  /  ACTUAL  /  ERROR")
+        self.tcp_table = QTableWidget(7, 4)
+        self.tcp_table.setHorizontalHeaderLabels(["AXIS", "TARGET", "ACTUAL", "ERROR"])
+        self._configure_table(self.tcp_table)
+        for row, field in enumerate(self.POSE_FIELDS):
+            self.tcp_table.setItem(row, 0, QTableWidgetItem(field))
+            for col in range(1, 4):
+                self.tcp_table.setItem(row, col, QTableWidgetItem("--"))
+        tcp_panel.add_widget(self.tcp_table)
+        self.tcp_error_summary = QLabel("POSITION ERROR: --  |  ORIENTATION ERROR: --")
+        self.tcp_error_summary.setObjectName("Dim")
+        tcp_panel.add_widget(self.tcp_error_summary)
+        live_grid.addWidget(tcp_panel, 0, 1)
+
+        correction_panel = HUDPanel("SERVO FEEDBACK CORRECTION")
+        self.correction_table = QTableWidget(6, 2)
+        self.correction_table.setHorizontalHeaderLabels(["COMMAND", "VALUE"])
+        self._configure_table(self.correction_table)
+        correction_names = [
+            "Linear X (mm/s)", "Linear Y (mm/s)", "Linear Z (mm/s)",
+            "Angular X (deg/s)", "Angular Y (deg/s)", "Angular Z (deg/s)"
+        ]
+        for row, name in enumerate(correction_names):
+            self.correction_table.setItem(row, 0, QTableWidgetItem(name))
+            self.correction_table.setItem(row, 1, QTableWidgetItem("--"))
+        correction_panel.add_widget(self.correction_table)
+        live_grid.addWidget(correction_panel, 1, 0)
+
+        detail_panel = HUDPanel("PLAYER / FEEDBACK DETAILS")
+        self.detail_text = QPlainTextEdit()
+        self.detail_text.setReadOnly(True)
+        self.detail_text.setMaximumHeight(150)
+        self.detail_text.setPlaceholderText("Waiting for CSV Servo Player telemetry...")
+        detail_panel.add_widget(self.detail_text)
+        live_grid.addWidget(detail_panel, 1, 1)
+        layout.addLayout(live_grid)
+
+        csv_panel = HUDPanel("CSV WAYPOINT LIST  /  CURRENT WAYPOINT AUTO-FOLLOW")
+        file_row = QHBoxLayout()
+        self.csv_path_label = QLabel(str(self.csv_path))
+        self.csv_path_label.setObjectName("Dim")
+        self.csv_path_label.setWordWrap(True)
+        file_row.addWidget(self.csv_path_label, 1)
+        self.browse_csv_button = QPushButton("BROWSE CSV")
+        self.browse_csv_button.clicked.connect(self.browse_csv)
+        file_row.addWidget(self.browse_csv_button)
+        self.load_csv_button = QPushButton("LOAD CSV")
+        self.load_csv_button.clicked.connect(self.load_csv_table)
+        file_row.addWidget(self.load_csv_button)
+        csv_panel.add_layout(file_row)
+
+        self.waypoint_table = QTableWidget(0, 10)
+        self.waypoint_table.setHorizontalHeaderLabels(
+            ["#", "GROUP", "t", "x", "y", "z", "qx", "qy", "qz", "qw"]
+        )
+        self._configure_table(self.waypoint_table)
+        self.waypoint_table.setMinimumHeight(340)
+        csv_panel.add_widget(self.waypoint_table)
+        self.csv_summary = QLabel("CSV NOT LOADED")
+        self.csv_summary.setObjectName("Dim")
+        csv_panel.add_widget(self.csv_summary)
+        layout.addWidget(csv_panel, 1)
+
+        self.load_csv_table()
+        self.monitor_timer = QTimer(self)
+        self.monitor_timer.timeout.connect(self._monitor_player)
+        self.monitor_timer.start(500)
+
+    @staticmethod
+    def _configure_table(table):
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        table.verticalHeader().setVisible(False)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        table.setAlternatingRowColors(True)
+
+    @staticmethod
+    def _set_cell(table, row, column, value):
+        item = table.item(row, column)
+        if item is None:
+            item = QTableWidgetItem()
+            table.setItem(row, column, item)
+        item.setText(str(value))
+
+    @staticmethod
+    def _fmt(value, digits=5):
+        if value is None:
+            return "--"
+        try:
+            number = float(value)
+            return f"{number:.{digits}f}" if math.isfinite(number) else "--"
+        except (TypeError, ValueError):
+            return "--"
+
+    def browse_csv(self):
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Select OpenArmX CSV trajectory",
+            str(self.csv_path.parent), "CSV files (*.csv);;All files (*)"
+        )
+        if filename:
+            self.csv_path = Path(filename)
+            self.csv_path_label.setText(str(self.csv_path))
+            self.load_csv_table()
+
+    def load_csv_table(self):
+        required = ["t", "x", "y", "z", "qx", "qy", "qz", "qw", "group_id"]
+        try:
+            with self.csv_path.open("r", newline="", encoding="utf-8-sig") as file:
+                reader = csv.DictReader(file)
+                if not reader.fieldnames:
+                    raise RuntimeError("CSV header is missing")
+                missing = [name for name in required if name not in reader.fieldnames]
+                if missing:
+                    raise RuntimeError(f"Missing CSV columns: {missing}")
+                rows = []
+                for line, raw in enumerate(reader, start=2):
+                    row = {"line": line, "group_id": str(raw["group_id"])}
+                    for key in ("t",) + self.POSE_FIELDS:
+                        value = float(raw[key])
+                        if not math.isfinite(value):
+                            raise ValueError(f"Non-finite {key} at line {line}")
+                        row[key] = value
+                    rows.append(row)
+            if not rows:
+                raise RuntimeError("CSV contains no waypoints")
+            self.csv_rows = rows
+            self.waypoint_table.setRowCount(len(rows))
+            for index, row in enumerate(rows):
+                values = [
+                    index + 1, row["group_id"], self._fmt(row["t"], 3),
+                    *[self._fmt(row[key], 6) for key in self.POSE_FIELDS]
+                ]
+                for column, value in enumerate(values):
+                    self.waypoint_table.setItem(index, column, QTableWidgetItem(str(value)))
+            self.csv_summary.setText(
+                f"LOADED: {len(rows)} WAYPOINTS  /  "
+                f"{len(set(row['group_id'] for row in rows))} GROUPS  /  "
+                f"{self.csv_path.name}"
+            )
+            self.csv_path_label.setText(str(self.csv_path))
+        except Exception as exc:
+            self.csv_rows = []
+            self.waypoint_table.setRowCount(0)
+            self.csv_summary.setText(f"CSV LOAD ERROR: {exc}")
+
+    def _monitor_player(self):
+        player = self.robot_control_page.csv_process if self.robot_control_page else None
+        running = player is not None and player.state() != QProcess.ProcessState.NotRunning
+        echo_running = self.telemetry_process.state() != QProcess.ProcessState.NotRunning
+        if running and not echo_running:
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "source ~/openarmx_ws/install/setup.bash && "
+                f"ros2 topic echo {self.TELEMETRY_TOPIC} std_msgs/msg/String --field data"
+            )
+            self.telemetry_process.setProgram("bash")
+            self.telemetry_process.setArguments(["-lc", command])
+            self.telemetry_process.start()
+            self.telemetry_status.setText("PLAYER RUNNING  /  CONNECTING TELEMETRY")
+        elif not running and echo_running:
+            self.telemetry_process.terminate()
+            if not self.telemetry_process.waitForFinished(1000):
+                self.telemetry_process.kill()
+        if not running and self.last_telemetry is None:
+            self.telemetry_status.setText("PLAYER TELEMETRY: WAITING FOR CSV PLAYER")
+
+        if self.last_telemetry is not None:
+            age = time.time() - float(self.last_telemetry.get("timestamp", 0.0))
+            if age > 2.0:
+                self.telemetry_status.setText(f"TELEMETRY STALE  /  {age:.1f}s")
+                self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
+            elif running:
+                self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
+
+    def _read_telemetry(self):
+        data = bytes(self.telemetry_process.readAllStandardOutput()).decode("utf-8", errors="replace")
+        self.telemetry_buffer += data
+        while "\n" in self.telemetry_buffer:
+            line, self.telemetry_buffer = self.telemetry_buffer.split("\n", 1)
+            line = line.strip()
+            if not line or not line.startswith("{"):
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, dict) and "stage" in payload:
+                self.last_telemetry = payload
+                self.update_telemetry(payload)
+
+    def _telemetry_error(self, error):
+        self.telemetry_status.setText(f"TELEMETRY PROCESS ERROR: {error}")
+        self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
+
+    def update_telemetry(self, data):
+        stage = data.get("stage", "--")
+        mode = "REAL EXECUTION" if data.get("execute_enabled") else "DRY RUN"
+        self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")
+        self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
+        self.stage_label.setText(f"STAGE: {stage}")
+
+        total = int(data.get("total") or 0)
+        completed = int(data.get("completed") or 0)
+        progress = float(data.get("progress") or 0.0)
+        self.progress_bar.setValue(int(max(0.0, min(100.0, progress)) * 10))
+        self.progress_label.setText(f"{completed} / {total} WAYPOINTS")
+        self.current_point_label.setText(
+            f"GROUP {data.get('group_id', '--')}  /  "
+            f"WAYPOINT {data.get('waypoint_index', '--')}  /  "
+            f"CSV LINE {data.get('csv_line', '--')}  /  "
+            f"INDEX {data.get('csv_index', '--')}"
         )
 
-        grid = QGridLayout()
-        for title in [
-            "LEFT ARM", "RIGHT ARM", "LEFT TCP",
-            "RIGHT TCP", "CAN COMMUNICATION", "MOTOR DIAGNOSTICS",
-        ]:
-            panel = HUDPanel(title)
-            value = QLabel("--")
-            value.setObjectName("Value")
-            panel.add_widget(value)
-            panel.add_widget(QLabel("WAITING FOR ROS DATA"))
-            grid.addWidget(panel, grid.count() // 2, grid.count() % 2)
+        actual_joints = data.get("joint_actual_rad") or {}
+        target_joints = data.get("joint_target_rad") or {}
+        joint_errors = data.get("joint_error_rad") or {}
+        for row, name in enumerate(self.JOINT_NAMES):
+            self._set_cell(self.joint_table, row, 1, self._fmt(actual_joints.get(name), 5))
+            self._set_cell(self.joint_table, row, 2, self._fmt(target_joints.get(name), 5))
+            self._set_cell(self.joint_table, row, 3, self._fmt(joint_errors.get(name), 5))
 
-        self.layout().addLayout(grid)
+        target = data.get("target_pose")
+        actual = data.get("actual_pose")
+        for row, field in enumerate(self.POSE_FIELDS):
+            tv = target[row] if isinstance(target, list) and len(target) == 7 else None
+            av = actual[row] if isinstance(actual, list) and len(actual) == 7 else None
+            if row < 3:
+                error = tv - av if tv is not None and av is not None else None
+                err_text = self._fmt(error * 1000.0 if error is not None else None, 2)
+                if error is not None:
+                    err_text += " mm"
+            else:
+                qerrors = data.get("quaternion_component_error")
+                qerror = qerrors[row - 3] if isinstance(qerrors, list) and len(qerrors) == 4 else None
+                err_text = self._fmt(qerror, 6)
+            self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 6))
+            self._set_cell(self.tcp_table, row, 2, self._fmt(av, 6))
+            self._set_cell(self.tcp_table, row, 3, err_text)
+
+        pe = data.get("position_error_m")
+        oe = data.get("orientation_error_rad")
+        self.tcp_error_summary.setText(
+            f"POSITION ERROR: {self._fmt(pe * 1000.0 if pe is not None else None, 2)} mm"
+            f"  |  ORIENTATION ERROR: {self._fmt(math.degrees(oe) if oe is not None else None, 3)} deg"
+        )
+
+        linear = data.get("linear_correction_mps") or [None] * 3
+        angular = data.get("angular_correction_rps") or [None] * 3
+        for row in range(3):
+            value = linear[row] if len(linear) > row else None
+            self._set_cell(self.correction_table, row, 1, self._fmt(value * 1000.0 if value is not None else None, 3))
+        for row in range(3):
+            value = angular[row] if len(angular) > row else None
+            self._set_cell(self.correction_table, row + 3, 1, self._fmt(math.degrees(value) if value is not None else None, 3))
+
+        details = [
+            f"CSV: {data.get('csv_path', '--')}",
+            f"MODE: {mode}",
+            f"STAGE: {stage}",
+            f"SERVO STATUS: {data.get('servo_status') if data.get('servo_status') is not None else 'NOT RECEIVED'}",
+            "JOINT ERROR: planned MoveIt endpoint minus current /joint_states feedback.",
+            "TCP POSITION ERROR: Euclidean target-to-actual distance; XYZ row errors are shown in mm.",
+            "TCP ORIENTATION ERROR: quaternion geodesic angle; qx/qy/qz/qw rows show component differences."
+        ]
+        self.detail_text.setPlainText("\n".join(details))
+
+        row_index = int(data.get("csv_index") or 0) - 1
+        if 0 <= row_index < self.waypoint_table.rowCount():
+            self.waypoint_table.selectRow(row_index)
+            item = self.waypoint_table.item(row_index, 0)
+            if item is not None:
+                self.waypoint_table.scrollToItem(
+                    item, QAbstractItemView.ScrollHint.PositionAtCenter
+                )
+
+    def closeEvent(self, event):
+        if self.telemetry_process.state() != QProcess.ProcessState.NotRunning:
+            self.telemetry_process.terminate()
+            if not self.telemetry_process.waitForFinished(500):
+                self.telemetry_process.kill()
+        super().closeEvent(event)
 
 
 # ============================================================
@@ -2228,7 +2573,8 @@ class MainWindow(QMainWindow):
         )
         self.tabs.addTab(self.device_page, "01  DEVICE CONNECTION")
         self.tabs.addTab(self.robot_control_page, "02  ROBOT CONTROL")
-        self.tabs.addTab(RobotStatusPage(), "03  ROBOT STATUS")
+        self.robot_status_page = RobotStatusPage(self.robot_control_page)
+        self.tabs.addTab(self.robot_status_page, "03  ROBOT STATUS")
         self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
 
         main.addWidget(self.tabs, 1)

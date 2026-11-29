@@ -2038,6 +2038,7 @@ class RobotStatusPage(QWidget):
         self.csv_rows = []
         self.telemetry_buffer = ""
         self.last_telemetry = None
+        self.player_was_running = False
         self.telemetry_process = QProcess(self)
         self.telemetry_process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
         self.telemetry_process.readyReadStandardOutput.connect(self._read_telemetry)
@@ -2286,6 +2287,10 @@ class RobotStatusPage(QWidget):
         """)
 
         self.load_csv_table()
+        try:
+            self._update_config_display(self._read_player_config(), str(self.config_path))
+        except Exception as exc:
+            self.config_summary.setText(f"CONFIGURATION ERROR: {exc}")
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(500)
@@ -2339,9 +2344,19 @@ class RobotStatusPage(QWidget):
     def _update_config_display(self, config, reported_path=None):
         if reported_path:
             self.player_reported_config_path = str(reported_path)
+            try:
+                same_path = Path(reported_path).expanduser().resolve() == self.config_path.resolve()
+            except OSError:
+                same_path = str(Path(reported_path).expanduser()) == str(self.config_path)
+            self.config_button.setEnabled(same_path)
+            self.config_button.setToolTip(
+                "" if same_path else "Player is loading a different config file. Editing is disabled to avoid changing the wrong file."
+            )
+        else:
+            self.config_button.setEnabled(True)
         path_text = f"GUI CONFIG: {self.config_path}"
         if self.player_reported_config_path:
-            path_text += f"\\nPLAYER LOADED: {self.player_reported_config_path}"
+            path_text += f"\nPLAYER LOADED: {self.player_reported_config_path}"
         self.config_path_label.setText(path_text)
         if not isinstance(config, dict):
             return
@@ -2350,7 +2365,7 @@ class RobotStatusPage(QWidget):
                 f"MARGIN {float(config['joint_limit_margin']):.4f} rad  |  "
                 f"REPLAN {int(config['limit_replan_attempts'])}  |  "
                 f"POSITION TOL {float(config['position_tolerance']) * 1000.0:.2f} mm  |  "
-                f"ORIENTATION TOL {math.degrees(float(config['orientation_tolerance'])):.2f} deg\\n"
+                f"ORIENTATION TOL {math.degrees(float(config['orientation_tolerance'])):.2f} deg\n"
                 f"SERVO {float(config['servo_rate']):.1f} Hz  |  "
                 f"LINEAR GAIN {float(config['servo_linear_gain']):.3f}  |  "
                 f"ANGULAR GAIN {float(config['servo_angular_gain']):.3f}  |  "
@@ -2365,7 +2380,7 @@ class RobotStatusPage(QWidget):
         if player is not None and player.state() != QProcess.ProcessState.NotRunning:
             QMessageBox.warning(
                 self, "Stop CSV Servo Player First",
-                "The player reads this JSON configuration at startup.\\n\\n"
+                "The player reads this JSON configuration at startup.\n\n"
                 "Stop the CSV Servo Player before editing, save the settings, "
                 "then start it again to apply them."
             )
@@ -2384,12 +2399,12 @@ class RobotStatusPage(QWidget):
             temporary = self.config_path.with_name(self.config_path.name + ".tmp")
             with temporary.open("w", encoding="utf-8") as stream:
                 json.dump(updated, stream, indent=4, ensure_ascii=False)
-                stream.write("\\n")
+                stream.write("\n")
             os.replace(temporary, self.config_path)
             self._update_config_display(updated, str(self.config_path))
             QMessageBox.information(
                 self, "Configuration Saved",
-                f"Settings saved successfully:\\n{self.config_path}\\n\\n"
+                f"Settings saved successfully:\n{self.config_path}\n\n"
                 "The next CSV Servo Player launch will load these values."
             )
         except Exception as exc:
@@ -2495,6 +2510,12 @@ class RobotStatusPage(QWidget):
     def _monitor_player(self):
         player = self.robot_control_page.csv_process if self.robot_control_page else None
         running = player is not None and player.state() != QProcess.ProcessState.NotRunning
+        if running and not self.player_was_running:
+            self.last_telemetry = None
+            self.telemetry_buffer = ""
+            self.telemetry_status.setText("PLAYER RUNNING  /  WAITING FOR FIRST TELEMETRY")
+            self.stage_label.setText("STAGE: --")
+        self.player_was_running = running
         echo_running = self.telemetry_process.state() != QProcess.ProcessState.NotRunning
         if running and not echo_running:
             command = (

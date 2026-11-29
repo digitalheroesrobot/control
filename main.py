@@ -1453,9 +1453,17 @@ class RobotControlPage(PlaceholderPage):
 
         process = getattr(self, process_attribute)
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-            process.kill()
-            process.waitForFinished(1500)
+            # The process is the gnome-terminal --wait client. The actual ROS
+            # process group has already been stopped above; allow the wrapper
+            # shell to exit naturally so its terminal window closes cleanly.
+            process.waitForFinished(2500)
+            if process.state() != QProcess.ProcessState.NotRunning:
+                process.terminate()
+                process.waitForFinished(1000)
 
+        pid_path = self._pid_files.get(process_attribute)
+        if pid_path:
+            Path(pid_path).unlink(missing_ok=True)
         self._process_groups.pop(process_attribute, None)
         self._stopping.discard(process_attribute)
         self._set_launch_button_state(process_attribute, False)
@@ -1534,6 +1542,114 @@ class RobotControlPage(PlaceholderPage):
         else:
             self._set_launch_button_state(process_attribute, False)
             status_label.setText("STATUS: TERMINAL LAUNCH ERROR")
+
+    def shutdown_all(self, graceful_timeout=15.0):
+        """
+        Stop all ROS jobs started by this page and wait for their terminal
+        wrappers to exit. SIGINT is sent first; TERM/KILL are final fallbacks.
+        """
+        self._closing = True
+        attributes = (
+            "csv_process", "home_process", "servo_process",
+            "real_process", "sim_process"
+        )
+
+        # Give a just-opened terminal a short opportunity to publish its real
+        # command PGID. Never use the gnome-terminal client PID as a substitute.
+        pid_deadline = time.monotonic() + 2.0
+        while time.monotonic() < pid_deadline:
+            QApplication.processEvents()
+            for attr in attributes:
+                process = getattr(self, attr)
+                if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+                    self._read_process_group(attr)
+            if all(
+                getattr(self, attr) is None
+                or getattr(self, attr).state() == QProcess.ProcessState.NotRunning
+                or self._read_process_group(attr) is not None
+                for attr in attributes
+            ):
+                break
+            time.sleep(0.05)
+
+        # Request graceful shutdown for every active command group in parallel.
+        for attr in attributes:
+            process = getattr(self, attr)
+            pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+            active = process is not None and process.state() != QProcess.ProcessState.NotRunning
+            if pgid and (active or terminal_process_group_exists(pgid)):
+                _, mode_name = self._process_info(attr)
+                self._signal_process_group(pgid, signal.SIGINT, mode_name)
+
+        def pending_jobs():
+            pending = []
+            for attr in attributes:
+                process = getattr(self, attr)
+                pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+                terminal_running = (
+                    process is not None
+                    and process.state() != QProcess.ProcessState.NotRunning
+                )
+                if terminal_running or terminal_process_group_exists(pgid):
+                    pending.append((attr, pgid))
+            return pending
+
+        deadline = time.monotonic() + graceful_timeout
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            if not pending_jobs():
+                break
+            time.sleep(0.05)
+
+        remaining = pending_jobs()
+        for attr, pgid in remaining:
+            if pgid:
+                _, mode_name = self._process_info(attr)
+                self._signal_process_group(pgid, signal.SIGTERM, mode_name)
+
+        term_deadline = time.monotonic() + 2.0
+        while time.monotonic() < term_deadline:
+            QApplication.processEvents()
+            if not pending_jobs():
+                break
+            time.sleep(0.05)
+
+        remaining = pending_jobs()
+        for attr, pgid in remaining:
+            if pgid:
+                _, mode_name = self._process_info(attr)
+                self._signal_process_group(pgid, signal.SIGKILL, mode_name)
+
+        # Wait for each --wait terminal client. Its window closes when the
+        # wrapper shell exits after the command process group is gone.
+        for attr in attributes:
+            process = getattr(self, attr)
+            if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+                process.waitForFinished(2500)
+                if process.state() != QProcess.ProcessState.NotRunning:
+                    process.terminate()
+                    process.waitForFinished(1000)
+            pid_path = self._pid_files.get(attr)
+            if pid_path:
+                Path(pid_path).unlink(missing_ok=True)
+            self._process_groups.pop(attr, None)
+            self._stopping.discard(attr)
+            self._set_launch_button_state(attr, False)
+
+    def active_process_names(self):
+        names = []
+        for attr in (
+            "sim_process", "real_process", "servo_process",
+            "csv_process", "home_process"
+        ):
+            process = getattr(self, attr)
+            pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+            if (
+                (process is not None and process.state() != QProcess.ProcessState.NotRunning)
+                or terminal_process_group_exists(pgid)
+            ):
+                names.append(self._process_info(attr)[1])
+        return names
 
     def start_backhome(self):
         if self.home_process is not None and self.home_process.state() != QProcess.ProcessState.NotRunning:
@@ -2568,9 +2684,12 @@ class ParametersPage(QWidget):
             process = getattr(control, attr, None)
             if process is None or process.state() == QProcess.ProcessState.NotRunning:
                 continue
-            pgid = control._process_groups.get(attr) or int(process.processId() or 0)
-            if pgid <= 1:
-                raise RuntimeError(f"{label}: no safe process group ID; cannot stop automatically.")
+            pgid = control._read_process_group(attr) or control._process_groups.get(attr)
+            if pgid is None or pgid <= 1:
+                raise RuntimeError(
+                    f"{label}: external terminal has not published its command process-group ID; "
+                    "cannot safely stop it. Close the terminal manually and retry the build."
+                )
             control._signal_process_group(pgid, signal.SIGINT, label)
             if not process.waitForFinished(20000):
                 raise RuntimeError(
@@ -2582,15 +2701,19 @@ class ParametersPage(QWidget):
         device = self.device_page
         manager = getattr(device, "motor_manager_process", None) if device else None
         if manager is not None and manager.poll() is None:
+            manager_pgid = read_terminal_pid(device.motor_manager_pid_file) if device.motor_manager_pid_file else None
+            if manager_pgid is None:
+                raise RuntimeError(
+                    "Motor Manager terminal has not published its command process-group ID. "
+                    "Build cancelled; close the Motor Manager terminal manually."
+                )
+            stop_terminal_process_group(manager_pgid, graceful_seconds=8.0)
             try:
-                os.killpg(manager.pid, signal.SIGINT)
-            except ProcessLookupError:
-                pass
-            try:
-                manager.wait(timeout=12)
+                manager.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 raise RuntimeError(
-                    "Motor Manager did not close after SIGINT. Build cancelled; close it manually."
+                    "Motor Manager terminal did not close after its process group was stopped. "
+                    "Build cancelled; verify it manually."
                 )
             stopped.append("MOTOR MANAGER")
         return stopped

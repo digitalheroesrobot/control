@@ -71,6 +71,7 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFormLayout,
     QSpinBox,
+    QProgressDialog,
 )
 
 
@@ -3074,13 +3075,29 @@ class RobotStatusPage(QWidget):
 
         if self.last_telemetry is not None:
             age = time.time() - float(self.last_telemetry.get("timestamp", 0.0))
-            if age > 2.0:
+            stage = str(self.last_telemetry.get("stage") or "").strip().upper()
+            playback_finished = (
+                "PLAYBACK_FINISHED" in stage
+                or stage in {"FINISHED", "COMPLETED", "COMPLETE"}
+            )
+
+            # A completed player intentionally stops publishing telemetry.
+            # That is a normal terminal state, not a communication failure.
+            # Stale telemetry remains critical if playback did not finish.
+            if age > 2.0 and not playback_finished:
                 self.telemetry_status.setText(f"TELEMETRY STALE  /  {age:.1f}s")
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
                 self._set_health_state("CRITICAL", [
                     f"Robot telemetry has stopped updating ({age:.1f} seconds old).",
-                    "Live robot condition is unknown. Check the CSV player process, ROS topic connection, and robot feedback before continuing."
+                    "The player has not reported a completed playback stage. Check the CSV player process, ROS topic connection, and robot feedback before continuing."
                 ])
+            elif playback_finished:
+                completed = int(self.last_telemetry.get("completed") or 0)
+                total = int(self.last_telemetry.get("total") or 0)
+                self.telemetry_status.setText(
+                    f"PLAYBACK COMPLETE  /  {completed} OF {total} WAYPOINTS"
+                )
+                self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
             elif running:
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")
 
@@ -4013,17 +4030,75 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
-        # Stop robot commands first so CSV STOP & HOLD receives SIGINT while
-        # the status/telemetry page is still alive.
-        if hasattr(self, "robot_control_page"):
-            self.robot_control_page.shutdown_all(graceful_timeout=15.0)
-        if hasattr(self, "device_page"):
-            self.device_page.shutdown_all()
-        if hasattr(self, "robot_status_page"):
-            self.robot_status_page.shutdown()
-        if hasattr(self, "parameters_page"):
-            self.parameters_page.shutdown_all()
-        # Shared ROS 2 CLI daemons are intentionally left untouched.\n\n        event.accept()
+        # Keep the GUI visible while application-managed processes stop.
+        progress = QProgressDialog(
+            "Preparing safe shutdown...", "Please wait", 0, 5, self
+        )
+        progress.setWindowTitle("OPENARMX CONTROL STATION SHUTDOWN")
+        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.setValue(0)
+        progress.show()
+        QApplication.processEvents()
+
+        def shutdown_step(value, message):
+            progress.setLabelText(message)
+            progress.setValue(value)
+            QApplication.processEvents()
+
+        try:
+            shutdown_step(1, "1/5  Stopping CSV player, MoveIt, Servo and simulation...")
+            if hasattr(self, "robot_control_page"):
+                self.robot_control_page.shutdown_all(graceful_timeout=15.0)
+
+            shutdown_step(2, "2/5  Stopping CAN setup, motor manager and calibration...")
+            if hasattr(self, "device_page"):
+                self.device_page.shutdown_all()
+
+            shutdown_step(3, "3/5  Stopping ROS telemetry subscriber...")
+            if hasattr(self, "robot_status_page"):
+                self.robot_status_page.shutdown()
+
+            shutdown_step(4, "4/5  Stopping parameter/build processes...")
+            if hasattr(self, "parameters_page"):
+                self.parameters_page.shutdown_all()
+
+            shutdown_step(5, "5/5  Stopping ROS 2 CLI daemon...")
+            ros2_cli = shutil.which("ros2")
+            if ros2_cli:
+                try:
+                    result = subprocess.run(
+                        [ros2_cli, "daemon", "stop"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        timeout=8,
+                        check=False,
+                    )
+                    self.write_log(
+                        "ROS 2 CLI daemon stopped."
+                        if result.returncode == 0
+                        else f"ROS 2 CLI daemon stop returned {result.returncode}: {result.stdout.strip()}"
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    self.write_log(f"ROS 2 CLI daemon stop warning: {exc}")
+
+            progress.setLabelText("Shutdown complete. Closing Control Station...")
+            progress.setValue(5)
+            QApplication.processEvents()
+        except Exception as exc:
+            progress.close()
+            QMessageBox.critical(
+                self, "SHUTDOWN INCOMPLETE",
+                "A shutdown step failed. The Control Station will remain open so you can inspect the issue.\n\n"
+                f"{exc}"
+            )
+            event.ignore()
+            return
+
+        progress.close()
+        event.accept()
 
 
 # ============================================================

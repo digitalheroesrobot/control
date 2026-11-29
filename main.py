@@ -3413,8 +3413,8 @@ class RobotStatusPage(QWidget):
         for row, name in enumerate(self.JOINT_NAMES):
             state = joint_states.get(name) or {}
             actual = actual_joints.get(name, state.get("actual_rad"))
-            planned = target_joints.get(name)
-            error = joint_errors.get(name)
+            planned = target_joints.get(name, state.get("target_rad"))
+            error = joint_errors.get(name, state.get("error_rad"))
             physical_low = state.get("physical_lower_rad")
             physical_high = state.get("physical_upper_rad")
             safe_low = state.get("safe_lower_rad")
@@ -3445,10 +3445,18 @@ class RobotStatusPage(QWidget):
                 and (float(actual) < float(safe_low) - 1e-6
                      or float(actual) > float(safe_high) + 1e-6)
             )
+            trajectory_min = state.get("trajectory_min_rad")
+            trajectory_max = state.get("trajectory_max_rad")
             plan_outside_safe = (
-                planned is not None and safe_low is not None and safe_high is not None
-                and (float(planned) < float(safe_low) - 1e-6
-                     or float(planned) > float(safe_high) + 1e-6)
+                safe_low is not None and safe_high is not None and (
+                    (planned is not None and (
+                        float(planned) < float(safe_low) - 1e-6
+                        or float(planned) > float(safe_high) + 1e-6
+                    ))
+                    or (trajectory_min is not None and float(trajectory_min) < float(safe_low) - 1e-6)
+                    or (trajectory_max is not None and float(trajectory_max) > float(safe_high) + 1e-6)
+                    or bool(state.get("plan_limit_violation"))
+                )
             )
 
             def range_excess(value, lower, upper):
@@ -3463,13 +3471,15 @@ class RobotStatusPage(QWidget):
             # Check both the displayed PLAN endpoint and the complete planned
             # trajectory envelope. A path can exceed a limit even when its
             # final waypoint happens to return inside the allowed range.
-            trajectory_min = state.get("trajectory_min_rad")
-            trajectory_max = state.get("trajectory_max_rad")
-            plan_excess = range_excess(planned, safe_low, safe_high)
             plan_excess = max(
-                plan_excess,
+                range_excess(planned, safe_low, safe_high),
                 range_excess(trajectory_min, safe_low, safe_high),
                 range_excess(trajectory_max, safe_low, safe_high),
+                float(state.get("plan_limit_excess_rad") or 0.0),
+            )
+            actual_excess = max(
+                actual_excess,
+                float(state.get("actual_limit_excess_rad") or 0.0),
             )
             joint_excess = max(actual_excess, plan_excess)
             if joint_excess > 1e-6:
@@ -3480,7 +3490,7 @@ class RobotStatusPage(QWidget):
             elif actual_outside_safe:
                 status, severity = "ACTUAL OUTSIDE SAFE RANGE", "warning"
             elif plan_outside_safe:
-                status, severity = "PLAN OUTSIDE SAFE", "critical"
+                status, severity = "PLAN TRAJECTORY OUTSIDE SAFE", "critical"
             elif actual is None:
                 status, severity = "NO FEEDBACK", "unknown"
             elif feedback_fresh is not True:
@@ -3498,6 +3508,8 @@ class RobotStatusPage(QWidget):
                 f"PHYSICAL range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\\n"
                 f"Plan endpoint: {self._fmt(planned, 5)} rad\\n"
                 f"Plan trajectory min/max: {self._fmt(trajectory_min, 5)} / {self._fmt(trajectory_max, 5)} rad\\n"
+                f"PLAN LIMIT EXCESS: {self._fmt(plan_excess, 6)} rad\\n"
+                f"ACTUAL LIMIT EXCESS: {self._fmt(actual_excess, 6)} rad\\n"
                 f"Actual: {self._fmt(actual, 5)} rad\\n"
                 f"Feedback topic: /joint_states; age: {age_text}; freshness: {freshness_text}; publishers: {publisher_text}\\n"
                 f"Error (PLAN - ACTUAL): {self._fmt(error, 5)} rad"

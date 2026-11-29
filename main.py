@@ -2898,30 +2898,23 @@ class ParametersPage(QWidget):
 
         device = self.device_page
         if device is not None:
-            for label, manager, pid_file in (
-                ("MOTOR MANAGER", device.motor_manager_process, device.motor_manager_pid_file),
-                ("MOTOR CALIBRATION", device.motor_process, device.motor_pid_file),
+            for label, manager in (
+                ("MOTOR MANAGER", device.motor_manager_process),
+                ("MOTOR CALIBRATION", device.motor_process),
             ):
-                if manager is None:
+                if manager is None or manager.state() == QProcess.ProcessState.NotRunning:
                     continue
-                manager_pgid = read_terminal_pid(pid_file) if pid_file else None
-                manager_wrapper = read_terminal_wrapper_pid(pid_file)
-                if manager.poll() is not None and not manager_pgid and not manager_wrapper:
-                    continue
-                if manager_pgid:
+                manager_pgid = int(manager.processId())
+                if manager_pgid > 1:
                     try:
                         os.killpg(manager_pgid, signal.SIGINT)
                     except ProcessLookupError:
                         pass
-                elif manager_wrapper:
-                    os.kill(manager_wrapper, signal.SIGTERM)
-                try:
-                    manager.wait(timeout=15)
-                except subprocess.TimeoutExpired:
+                if not manager.waitForFinished(15000):
                     raise RuntimeError(
                         f"{label} did not close after SIGINT. Build cancelled; verify it manually."
                     )
-                if manager_pgid and terminal_process_group_exists(manager_pgid):
+                if manager_pgid > 1 and terminal_process_group_exists(manager_pgid):
                     raise RuntimeError(
                         f"{label} process group {manager_pgid} is still alive. Build cancelled."
                     )

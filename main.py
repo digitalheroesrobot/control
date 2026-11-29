@@ -1508,6 +1508,8 @@ class RobotControlPage(PlaceholderPage):
         self.csv_stop_button.setEnabled(True)
 
     def _escalate_shutdown(self, process_attribute, pgid, sig, next_delay):
+        if self._closing:
+            return
         status_label, mode_name = self._process_info(process_attribute)
         if sig == signal.SIGTERM:
             self.write_terminal(f"[{mode_name}] ROS graceful shutdown timeout; escalating to SIGTERM.")
@@ -1525,6 +1527,8 @@ class RobotControlPage(PlaceholderPage):
             self._finalize_shutdown(process_attribute, pgid)
 
     def _finalize_shutdown(self, process_attribute, pgid):
+        if self._closing:
+            return
         status_label, mode_name = self._process_info(process_attribute)
         # One final group check/signal prevents orphaned ROS nodes remaining
         # after the original ros2 launch process has already exited.
@@ -1572,8 +1576,8 @@ class RobotControlPage(PlaceholderPage):
         pgid = self._read_process_group(process_attribute) or self._process_groups.get(process_attribute)
 
         if self._closing:
-            self._process_groups.pop(process_attribute, None)
-            self._stopping.discard(process_attribute)
+            # shutdown_all() owns final process-group verification and cleanup.
+            # Keep the cached PGID even if the terminal client exits first.
             return
 
         self.write_terminal(
@@ -1606,6 +1610,8 @@ class RobotControlPage(PlaceholderPage):
             status_label.setText(f"STATUS: EXITED (CODE {exit_code})")
 
     def _cleanup_after_natural_exit(self, process_attribute, pgid):
+        if self._closing:
+            return
         status_label, mode_name = self._process_info(process_attribute)
         try:
             os.killpg(pgid, 0)
@@ -1746,9 +1752,21 @@ class RobotControlPage(PlaceholderPage):
                 if process.state() != QProcess.ProcessState.NotRunning:
                     process.terminate()
                     process.waitForFinished(1000)
+
+            pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+            if terminal_process_group_exists(pgid):
+                _, mode_name = self._process_info(attr)
+                self.write_terminal(
+                    f"WARNING: process group {pgid} remains after shutdown escalation.",
+                    mode_name
+                )
+                self._signal_process_group(pgid, signal.SIGKILL, mode_name)
+                time.sleep(0.1)
+
             pid_path = self._pid_files.get(attr)
             if pid_path:
                 Path(pid_path).unlink(missing_ok=True)
+                Path(pid_path).with_name(Path(pid_path).stem + ".wrapper.pid").unlink(missing_ok=True)
             self._process_groups.pop(attr, None)
             self._stopping.discard(attr)
             self._set_launch_button_state(attr, False)

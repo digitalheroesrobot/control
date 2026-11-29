@@ -1346,6 +1346,14 @@ class RobotControlPage(PlaceholderPage):
         terminal_panel.add_widget(self.terminal_tabs)
         self.layout().insertWidget(3, terminal_panel)
 
+        # Keep launch interlocks synchronized with actual managed process state.
+        self._csv_controls_locked = False
+        self._control_state_timer = QTimer(self)
+        self._control_state_timer.setInterval(250)
+        self._control_state_timer.timeout.connect(self._refresh_csv_prerequisites)
+        self._control_state_timer.start()
+        self._refresh_csv_prerequisites()
+
         self.write_terminal("ROBOT CONTROL PAGE READY — three independent process terminals enabled.")
 
     def _terminal_for_mode(self, mode_name=None):
@@ -1487,6 +1495,7 @@ class RobotControlPage(PlaceholderPage):
         self.write_terminal(f"Started {mode_name} inside the integrated terminal.")
         process.start("setsid", ["bash", "-lc", command])
         self._set_launch_button_state(process_attribute, True)
+        self._refresh_csv_prerequisites()
         if process_attribute == "csv_process":
             self._set_csv_controls_locked(True)
             if callable(self.on_status_requested):
@@ -1507,16 +1516,54 @@ class RobotControlPage(PlaceholderPage):
                     )
         status_label.setText("STATUS: OPENING TERMINAL...")
 
-    def _set_csv_controls_locked(self, locked):
-        # During CSV preview or execution, STOP & HOLD is the only enabled
-        # Robot Control command. Other processes cannot be launched or toggled.
-        for button in (
-            self.sim_button, self.real_button, self.servo_button,
-            self.home_button, self.csv_dry_button, self.csv_execute_button
-        ):
-            button.setEnabled(not locked)
-        self.csv_stop_button.setEnabled(bool(locked))
+    @staticmethod
+    def _process_is_active(process):
+        return (
+            process is not None
+            and process.state() != QProcess.ProcessState.NotRunning
+        )
+
+    def _refresh_csv_prerequisites(self):
+        """Apply launch interlocks from live process state."""
+        csv_active = (
+            self._process_is_active(self.csv_process)
+            or "csv_process" in self._stopping
+            or self._csv_controls_locked
+        )
+        if csv_active:
+            # During a CSV run, STOP & HOLD is the only enabled command.
+            for button in (
+                self.sim_button, self.real_button, self.servo_button,
+                self.home_button, self.csv_dry_button, self.csv_execute_button
+            ):
+                button.setEnabled(False)
+            self.csv_stop_button.setEnabled(True)
+            self.csv_stop_button.setText(
+                "RETRY STOP" if "csv_process" in self._stopping else "STOP & HOLD"
+            )
+            return
+
+        sim_ready = (
+            self._process_is_active(self.sim_process)
+            and "sim_process" not in self._stopping
+        )
+        servo_ready = (
+            self._process_is_active(self.servo_process)
+            and "servo_process" not in self._stopping
+        )
+        self.sim_button.setEnabled("sim_process" not in self._stopping)
+        self.servo_button.setEnabled("servo_process" not in self._stopping)
+        self.real_button.setEnabled("real_process" not in self._stopping)
+        self.home_button.setEnabled("home_process" not in self._stopping)
+        can_start_csv = sim_ready and servo_ready
+        self.csv_dry_button.setEnabled(can_start_csv)
+        self.csv_execute_button.setEnabled(can_start_csv)
+        self.csv_stop_button.setEnabled(False)
         self.csv_stop_button.setText("STOP & HOLD")
+
+    def _set_csv_controls_locked(self, locked):
+        self._csv_controls_locked = bool(locked)
+        self._refresh_csv_prerequisites()
 
     def _set_launch_button_state(self, process_attribute, running):
         if process_attribute == "sim_process":
@@ -1534,6 +1581,7 @@ class RobotControlPage(PlaceholderPage):
                 self.csv_dry_button.setText("START DRY RUN")
                 self.csv_execute_button.setText("EXECUTE ON ROBOT")
                 self._set_csv_controls_locked(False)
+        self._refresh_csv_prerequisites()
 
     def _signal_process_group(self, pgid, sig, mode_name):
         # Never allow killpg(0, ...) or killpg(1, ...): those are not a
@@ -1769,6 +1817,7 @@ class RobotControlPage(PlaceholderPage):
             if process_attribute == "csv_process":
                 self._active_csv_mode = None
                 self._set_csv_controls_locked(False)
+            self._refresh_csv_prerequisites()
             status_label.setText(f"STATUS: EXITED (CODE {exit_code})")
 
     def _cleanup_after_natural_exit(self, process_attribute, pgid):
@@ -2685,11 +2734,23 @@ class RobotStatusPage(QWidget):
                 json.dump(updated, stream, indent=4, ensure_ascii=False)
                 stream.write("\n")
             os.replace(temporary, self.config_path)
-            self._update_config_display(updated)
+
+            # Read the exact file back from disk. The CSV player loads this
+            # adjacent JSON file at process startup, so verify persistence
+            # before telling the operator the new values are ready.
+            persisted = self._read_player_config()
+            if persisted != updated:
+                raise RuntimeError(
+                    "Saved configuration does not match the values read back from disk."
+                )
+
+            self._update_config_display(persisted)
             QMessageBox.information(
-                self, "Configuration Saved",
-                f"Settings saved successfully:\n{self.config_path}\n\n"
-                "The next CSV Servo Player launch will load these values."
+                self, "Configuration Saved and Verified",
+                f"Settings saved and verified successfully:\n{self.config_path}\n\n"
+                "The next DRY RUN or EXECUTE ON ROBOT launch will load these exact values. "
+                "The Robot Status page will display the configuration actually reported "
+                "by the running CSV player."
             )
         except Exception as exc:
             QMessageBox.critical(self, "Configuration Save Failed", str(exc))

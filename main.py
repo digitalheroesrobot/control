@@ -286,111 +286,8 @@ class PlaceholderPage(QWidget):
 
 
 # ============================================================
-# EXTERNAL TERMINAL / PROCESS SESSION HELPERS
+# PROCESS GROUP / LEGACY SESSION CLEANUP HELPERS
 # ============================================================
-
-TERMINAL_SESSION_DIR = (
-    Path.home() / ".cache" / "openarmx_control_station" / "terminal_sessions"
-)
-
-
-def create_terminal_runner(job_key, command, working_directory):
-    """
-    Create a small wrapper that runs the requested command in a dedicated
-    session/process group inside a visible GNOME Terminal window.
-
-    The PID file contains the real command process-group ID, not the
-    gnome-terminal client PID. Closing the terminal runs the EXIT cleanup
-    trap, which signals the entire command process group.
-    """
-    terminal = shutil.which("gnome-terminal")
-    if not terminal:
-        raise RuntimeError(
-            "gnome-terminal was not found. Install/enable GNOME Terminal "
-            "before launching external command windows."
-        )
-
-    TERMINAL_SESSION_DIR.mkdir(parents=True, exist_ok=True)
-    safe_key = re.sub(r"[^A-Za-z0-9_.-]", "_", str(job_key))
-    runner_path = TERMINAL_SESSION_DIR / f"{safe_key}.sh"
-    pid_path = TERMINAL_SESSION_DIR / f"{safe_key}.pid"
-    exit_path = TERMINAL_SESSION_DIR / f"{safe_key}.exit"
-    wrapper_pid_path = TERMINAL_SESSION_DIR / f"{safe_key}.wrapper.pid"
-
-    existing_pgid = read_terminal_pid(pid_path)
-    existing_wrapper = read_terminal_wrapper_pid(pid_path)
-    if terminal_process_group_exists(existing_pgid) or existing_wrapper is not None:
-        raise RuntimeError(
-            f"Previous terminal session for '{safe_key}' is still alive "
-            f"(process group={existing_pgid}, wrapper={existing_wrapper})."
-        )
-
-    pid_path.unlink(missing_ok=True)
-    exit_path.unlink(missing_ok=True)
-    wrapper_pid_path.unlink(missing_ok=True)
-
-    script = f"""#!/usr/bin/env bash
-set +e
-RUN_COMMAND={shlex.quote(str(command))}
-WORKING_DIRECTORY={shlex.quote(str(Path(working_directory).expanduser()))}
-PID_FILE={shlex.quote(str(pid_path))}
-EXIT_FILE={shlex.quote(str(exit_path))}
-WRAPPER_PID_FILE={shlex.quote(str(wrapper_pid_path))}
-child_pid=""
-
-cleanup() {{
-    if [[ -n "$child_pid" ]] && kill -0 -- "-$child_pid" 2>/dev/null; then
-        kill -INT -- "-$child_pid" 2>/dev/null || true
-        for _ in $(seq 1 50); do
-            kill -0 -- "-$child_pid" 2>/dev/null || break
-            sleep 0.1
-        done
-        if kill -0 -- "-$child_pid" 2>/dev/null; then
-            kill -TERM -- "-$child_pid" 2>/dev/null || true
-            sleep 0.5
-        fi
-        if kill -0 -- "-$child_pid" 2>/dev/null; then
-            kill -KILL -- "-$child_pid" 2>/dev/null || true
-        fi
-        wait "$child_pid" 2>/dev/null || true
-    fi
-    rm -f "$PID_FILE" "$PID_FILE.tmp" "$WRAPPER_PID_FILE"
-}}
-
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM HUP
-printf '%s\n' "$BASHPID" > "$WRAPPER_PID_FILE"
-
-cd "$WORKING_DIRECTORY" || exit 120
-setsid bash -lc "$RUN_COMMAND" &
-child_pid=$!
-printf '%s\n' "$child_pid" > "$PID_FILE.tmp"
-mv -f "$PID_FILE.tmp" "$PID_FILE"
-
-wait "$child_pid"
-command_status=$?
-child_pid=""
-printf '%s\n' "$command_status" > "$EXIT_FILE"
-
-# Keep the window visible when the command could not be found. Otherwise
-# GNOME Terminal closes immediately and hides the only useful error message.
-if [[ "$command_status" -eq 127 ]]; then
-    printf '\n\n'
-    printf 'OPENARMX TERMINAL ERROR: command exited with status 127.\n'
-    printf 'This normally means a command in the launch chain was not found.\n'
-    printf 'Working directory: %s\n' "$WORKING_DIRECTORY"
-    printf 'Requested command: %s\n' "$RUN_COMMAND"
-    printf '\nThe terminal will remain open so the error above can be read.\n'
-    read -r -p 'Press Enter to close this diagnostic window...'
-fi
-
-exit "$command_status"
-"""
-    runner_path.write_text(script, encoding="utf-8")
-    runner_path.chmod(0o700)
-    return runner_path, pid_path, exit_path
-
 
 def read_terminal_pid(pid_path):
     try:
@@ -483,22 +380,6 @@ def stop_terminal_process_group(pgid, graceful_seconds=5.0):
     except ProcessLookupError:
         pass
     return not terminal_process_group_exists(pgid)
-
-
-def start_terminal_popen(title, command, working_directory, job_key):
-    runner, pid_path, exit_path = create_terminal_runner(
-        job_key, command, working_directory
-    )
-    terminal = shutil.which("gnome-terminal")
-    process = subprocess.Popen(
-        [
-            terminal, "--wait", f"--title={title}",
-            "--", "bash", str(runner)
-        ],
-        cwd=str(Path(working_directory).expanduser()),
-        start_new_session=True,
-    )
-    return process, pid_path, exit_path
 
 
 # ============================================================

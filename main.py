@@ -2964,7 +2964,15 @@ class RobotStatusPage(QWidget):
                 self._color_cell(self.joint_limit_table, row, column, "unknown")
         self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
 
+        # Start the fresh subscriber immediately for this session instead of
+        # waiting for the next GUI polling tick. This avoids missing the
+        # player's first telemetry messages after BACK HOME -> EXECUTE.
+        self._start_telemetry_reader()
+
     def _start_telemetry_reader(self):
+        existing = self.telemetry_process
+        if existing is not None and existing.poll() is None:
+            return
         command = (
             "source /opt/ros/humble/setup.bash && "
             "source ~/openarmx_ws/install/setup.bash && "

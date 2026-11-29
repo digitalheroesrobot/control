@@ -2416,7 +2416,9 @@ class RobotStatusPage(QWidget):
         live_grid = QGridLayout()
         live_grid.setSpacing(10)
 
-        joint_panel = HUDPanel("LEFT ARM JOINT FEEDBACK  /  RAD")
+        joint_panel = HUDPanel(
+            "LEFT ARM JOINT FEEDBACK / RAD  |  SAFE RANGE INCLUDES CONFIGURED MARGIN"
+        )
         self.joint_table = QTableWidget(7, 6)
         self.joint_table.setHorizontalHeaderLabels(
             ["JOINT", "PLAN", "ACTUAL", "ERROR", "SAFE RANGE", "PHYSICAL RANGE"]
@@ -2459,9 +2461,9 @@ class RobotStatusPage(QWidget):
         tcp_panel.add_widget(self.tcp_error_summary)
         live_grid.addWidget(tcp_panel, 0, 1)
 
-        correction_panel = HUDPanel("SERVO FEEDBACK CORRECTION")
+        correction_panel = HUDPanel("LAST NONZERO SERVO TWIST PUBLISHED / COMMAND FRAME")
         self.correction_table = QTableWidget(6, 2)
-        self.correction_table.setHorizontalHeaderLabels(["COMMAND", "VALUE"])
+        self.correction_table.setHorizontalHeaderLabels(["PUBLISHED TWIST", "VALUE"])
         self._configure_table(self.correction_table)
         correction_names = [
             "Linear X (mm/s)", "Linear Y (mm/s)", "Linear Z (mm/s)",
@@ -2471,7 +2473,10 @@ class RobotStatusPage(QWidget):
             self.correction_table.setItem(row, 0, QTableWidgetItem(name))
             self.correction_table.setItem(row, 1, QTableWidgetItem("--"))
         correction_panel.add_widget(self.correction_table)
-        servo_result_label = QLabel("POST-SERVO TCP POSE / CHANGE  |  VELOCITY COMMANDS SENT: 0")
+        self.servo_command_frame_label = QLabel("COMMAND FRAME: --")
+        self.servo_command_frame_label.setObjectName("Dim")
+        correction_panel.add_widget(self.servo_command_frame_label)
+        servo_result_label = QLabel("POST-SERVO TCP POSE / CHANGE  |  NONZERO COMMANDS SENT: 0")
         servo_result_label.setObjectName("Dim")
         self.servo_result_label = servo_result_label
         correction_panel.add_widget(servo_result_label)
@@ -3204,8 +3209,9 @@ class RobotStatusPage(QWidget):
                 self._set_cell(self.servo_result_table, row, column, "--")
         self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
         self.servo_result_label.setText(
-            "POST-SERVO TCP POSE / CHANGE  |  VELOCITY COMMANDS SENT: 0"
+            "POST-SERVO TCP POSE / CHANGE  |  NONZERO COMMANDS SENT: 0"
         )
+        self.servo_command_frame_label.setText("COMMAND FRAME: --")
         self.detail_text.setPlainText(
             "NEW CSV SESSION\nPrevious live error display cleared. "
             "Persistent ERROR HISTORY is retained."
@@ -3618,8 +3624,17 @@ class RobotStatusPage(QWidget):
             f"  |  ORIENTATION ERROR: {self._fmt(math.degrees(oe) if oe is not None else None, 3)} deg"
         )
 
-        linear = data.get("last_servo_linear_command_mps") or data.get("linear_correction_mps") or [None] * 3
-        angular = data.get("last_servo_angular_command_rps") or data.get("angular_correction_rps") or [None] * 3
+        linear = data.get("last_servo_linear_command_mps")
+        angular = data.get("last_servo_angular_command_rps")
+        command_frame = data.get("servo_command_frame") or "--"
+        self.servo_command_frame_label.setText(
+            f"TWISTSTAMPED COMMAND FRAME: {command_frame}  |  "
+            "VALUES ARE THE LAST NONZERO COMMAND ACTUALLY PUBLISHED"
+        )
+        if not isinstance(linear, list) or len(linear) != 3:
+            linear = [None] * 3
+        if not isinstance(angular, list) or len(angular) != 3:
+            angular = [None] * 3
         for row in range(3):
             value = linear[row] if len(linear) > row else None
             self._set_cell(self.correction_table, row, 1, self._fmt(value * 1000.0 if value is not None else None, 3))
@@ -3634,8 +3649,8 @@ class RobotStatusPage(QWidget):
         servo_command_count = int(data.get("servo_command_count") or 0)
         self.servo_result_label.setText(
             "POST-SERVO TCP POSE / CHANGE  |  "
-            f"SERVO {'ACTIVE' if servo_performed else 'NOT EXECUTED'}  |  "
-            f"VELOCITY COMMANDS SENT: {servo_command_count}"
+            f"SERVO {'STARTED' if servo_performed else 'NOT EXECUTED'}  |  "
+            f"NONZERO COMMANDS SENT: {servo_command_count}"
         )
         for row, field in enumerate(self.POSE_FIELDS):
             before = servo_before[row] if servo_performed and isinstance(servo_before, list) and len(servo_before) == 7 else None
@@ -3672,7 +3687,8 @@ class RobotStatusPage(QWidget):
             f"POSITION TOLERANCE: {position_tolerance * 1000.0:.2f} mm per XYZ axis.",
             f"ORIENTATION TOLERANCE: {math.degrees(orientation_tolerance):.3f} deg geodesic quaternion error.",
             "Quaternion component rows show sign-aligned ACTUAL - TARGET differences; the largest components blink when orientation tolerance is exceeded.",
-            "Servo table reports the last non-zero velocity command and the measured TCP pose before/after correction."
+            "Servo table reports the last non-zero TwistStamped command actually published, expressed in the command frame.",
+            "JOINT ACTUAL values are copied from the latest ROS sensor_msgs/JointState on /joint_states; publisher names and message age are shown above. This topic can be supplied by hardware or simulation, so verify the publisher node before treating it as physical hardware feedback."
         ]
         if fault:
             self.fault_history_count.setText(

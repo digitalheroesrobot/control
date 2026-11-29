@@ -3136,6 +3136,9 @@ class RobotStatusPage(QWidget):
             for column in range(1, self.joint_limit_table.columnCount()):
                 self._set_cell(self.joint_limit_table, row, column, "--")
                 self._color_cell(self.joint_limit_table, row, column, "unknown")
+        self.joint_alarm_rows = set()
+        self.joint_alarm_phase = False
+        self._render_joint_alarm_rows()
         self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
         self.detail_text.setPlainText(
             "NEW CSV SESSION\nPrevious live error display cleared. "
@@ -3552,6 +3555,7 @@ class RobotStatusPage(QWidget):
                 QMessageBox.critical(self, "Error History Read Failed", str(exc))
                 return
 
+        self.fault_history_count.setText(f"SAVED FAULTS: {len(records)}")
         dialog = QDialog(self)
         dialog.setWindowTitle("OPENARMX — PERSISTENT ERROR HISTORY")
         dialog.resize(1050, 720)

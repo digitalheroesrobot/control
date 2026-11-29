@@ -1195,6 +1195,13 @@ class RobotControlPage(PlaceholderPage):
         self.csv_process = None
         self.home_process = None
         self._active_csv_mode = None
+
+        # The selected Python program is independent of the CSV preview table.
+        # Keep the historical player as the default for backward compatibility.
+        self.selected_python_path = (
+            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
+            / "scene" / "scripts" / "openarmx_csv_servo_player.py"
+        )
         self._process_groups = {}
         self._pid_files = {}
         self._stopping = set()
@@ -1281,10 +1288,25 @@ class RobotControlPage(PlaceholderPage):
         csv_description.setWordWrap(True)
         csv_panel.add_widget(csv_description)
 
+        # Select any Python script to launch from this panel.
+        python_file_row = QHBoxLayout()
+        python_file_row.setSpacing(8)
+
+        self.python_file_label = QLabel(str(self.selected_python_path))
+        self.python_file_label.setObjectName("Dim")
+        self.python_file_label.setWordWrap(True)
+
+        self.python_file_button = QPushButton("SELECT PYTHON FILE")
+        self.python_file_button.clicked.connect(self.browse_python_file)
+
+        python_file_row.addWidget(self.python_file_label, 1)
+        python_file_row.addWidget(self.python_file_button)
+        csv_panel.add_layout(python_file_row)
+
         csv_buttons = QHBoxLayout()
         csv_buttons.setSpacing(10)
 
-        self.csv_dry_button = QPushButton("START DRY RUN")
+        self.csv_dry_button = QPushButton("RUN SELECTED FILE")
         self.csv_dry_button.setMinimumHeight(48)
         self.csv_dry_button.setStyleSheet(
             f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
@@ -2062,90 +2084,153 @@ class RobotControlPage(PlaceholderPage):
 
         self._stop_moveit("csv_process")
 
-    def start_csv_dry_run(self):
-        if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:
-            self.stop_csv_player()
-            return
-        script_path = (
-            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
-            / "scene" / "scripts" / "openarmx_csv_servo_player.py"
+    def browse_python_file(self):
+        """Choose the Python program launched by RUN SELECTED FILE / EXECUTE."""
+        start_dir = (
+            self.selected_python_path.parent
+            if self.selected_python_path
+            else Path.home() / "openarmx_ws" / "src"
         )
+        filename, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Python Program",
+            str(start_dir),
+            "Python files (*.py);;All files (*)"
+        )
+        if not filename:
+            return
+
+        selected = Path(filename).expanduser().resolve()
+        if not selected.is_file() or selected.suffix.lower() != ".py":
+            QMessageBox.warning(
+                self,
+                "Invalid Python Program",
+                "Please select an existing .py file."
+            )
+            return
+
+        self.selected_python_path = selected
+        self.python_file_label.setText(str(selected))
+        self.write_terminal(
+            f"Selected Python program: {selected}",
+            "CSV SERVO PLAYER"
+        )
+
+    def _selected_python_program(self):
+        """Return the currently selected script or display a useful error."""
+        script_path = Path(self.selected_python_path).expanduser()
         if not script_path.is_file():
-            QMessageBox.critical(
-                self, "CSV Servo Player Not Found",
-                f"Cannot find program:\n{script_path}"
-            )
-            self.csv_status.setText("STATUS: PROGRAM NOT FOUND")
-            return
-        self._active_csv_mode = "CSV DRY RUN"
-        self._launch_moveit(
-            None, "csv_process", self.csv_status, self._active_csv_mode,
-            launch_command=f"python3 {script_path}",
-            working_directory=script_path.parent
-        )
-
-    def start_csv_execute(self):
-        if self.csv_process is not None and self.csv_process.state() != QProcess.ProcessState.NotRunning:
-            self.stop_csv_player()
-            return
-        script_path = (
-            Path.home() / "openarmx_ws" / "src" / "openarmx-painting-robot"
-            / "scene" / "scripts" / "openarmx_csv_servo_player.py"
-        )
-        if not script_path.is_file():
-            QMessageBox.critical(
-                self, "CSV Servo Player Not Found",
-                f"Cannot find program:\n{script_path}"
-            )
-            self.csv_status.setText("STATUS: PROGRAM NOT FOUND")
-            return
-
-        # Do not enable real execution unless the actual local script contains
-        # the controlled MoveIt cancellation and SIGINT handling used by STOP & HOLD.
-        try:
-            player_source = script_path.read_text(encoding="utf-8")
-        except Exception as exc:
-            QMessageBox.critical(
-                self, "Cannot Verify CSV Stop Support",
-                f"Cannot read CSV player source:\n{script_path}\n\n{exc}"
-            )
-            self.csv_status.setText("STATUS: STOP SUPPORT NOT VERIFIED")
-            return
-
-        if (
-            "cancel_goal_async()" not in player_source
-            or "signal.signal(signal.SIGINT" not in player_source
-        ):
             QMessageBox.critical(
                 self,
-                "CSV Player Requires STOP & HOLD Update",
-                "The local CSV player does not contain the controlled MoveIt "
-                "trajectory-cancellation code. Real execution is blocked until "
-                "the updated player source is copied into this file:\n\n"
-                f"{script_path}\n\n"
-                "The STOP & HOLD button cannot safely stop an old player version."
+                "Python Program Not Found",
+                f"Cannot find selected Python program:\\n{script_path}"
             )
-            self.csv_status.setText("STATUS: UPDATE CSV PLAYER FOR SAFE STOP")
+            self.csv_status.setText("STATUS: PYTHON PROGRAM NOT FOUND")
+            return None
+        if script_path.suffix.lower() != ".py":
+            QMessageBox.critical(
+                self,
+                "Invalid Python Program",
+                "The selected file must have a .py extension."
+            )
+            return None
+        return script_path.resolve()
+
+    def _launch_selected_python(self, execute_on_robot=False):
+        """Launch the selected script through the existing managed process group."""
+        if (
+            self.csv_process is not None
+            and self.csv_process.state() != QProcess.ProcessState.NotRunning
+        ):
+            self.stop_csv_player()
             return
 
-        answer = QMessageBox.warning(
-            self,
-            "CSV TRAJECTORY EXECUTION",
-            "This will run openarmx_csv_servo_player.py with --execute and may move the real robot.\n\n"
-            "Confirm that the robot workspace is clear and the CSV trajectory is correct.\n\n"
-            "Do you want to execute on the real robot?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
+        script_path = self._selected_python_program()
+        if script_path is None:
+            return
+
+        # Preserve the original CSV Servo Player command-line convention.
+        # Other Python files are launched exactly as selected, with no
+        # unexpected arguments appended.
+        arguments = []
+        if (
+            execute_on_robot
+            and script_path.name == "openarmx_csv_servo_player.py"
+        ):
+            try:
+                source = script_path.read_text(encoding="utf-8")
+            except Exception as exc:
+                QMessageBox.critical(
+                    self,
+                    "Cannot Verify CSV Player",
+                    f"Cannot read selected player source:\\n{script_path}\\n\\n{exc}"
+                )
+                return
+
+            if (
+                "cancel_goal_async()" not in source
+                or "signal.signal(signal.SIGINT" not in source
+            ):
+                QMessageBox.critical(
+                    self,
+                    "CSV Player Requires STOP & HOLD Update",
+                    "Real execution of the original CSV Servo Player is blocked "
+                    "because its source does not contain the expected controlled "
+                    "trajectory-cancellation and SIGINT handling."
+                )
+                self.csv_status.setText(
+                    "STATUS: UPDATE CSV PLAYER FOR SAFE STOP"
+                )
+                return
+
+            arguments.append("--execute")
+
+        mode = (
+            "PYTHON EXECUTE"
+            if execute_on_robot
+            else "PYTHON RUN"
         )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
 
-        self._active_csv_mode = "CSV EXECUTE"
+        if execute_on_robot:
+            answer = QMessageBox.warning(
+                self,
+                "PYTHON PROGRAM EXECUTION",
+                "The selected Python program will be executed.\\n\\n"
+                f"PROGRAM:\\n{script_path}\\n\\n"
+                "If this program commands the real robot, the robot may move.\\n\\n"
+                "STOP & HOLD sends SIGINT to the managed process group. "
+                "A selected custom script must implement its own safe "
+                "SIGINT / trajectory-cancellation handling; the Control "
+                "Station cannot guarantee that an arbitrary script will "
+                "stop the robot safely.\\n\\n"
+                "Confirm the robot workspace is clear. Continue?",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+
+        command = " ".join(
+            [shlex.quote(sys.executable), shlex.quote(str(script_path))]
+            + [shlex.quote(arg) for arg in arguments]
+        )
+
+        self._active_csv_mode = mode
         self._launch_moveit(
-            None, "csv_process", self.csv_status, self._active_csv_mode,
-            launch_command=f"python3 {script_path} --execute",
+            None,
+            "csv_process",
+            self.csv_status,
+            self._active_csv_mode,
+            launch_command=command,
             working_directory=script_path.parent
         )
+
+    def start_csv_dry_run(self):
+        self._launch_selected_python(execute_on_robot=False)
+
+    def start_csv_execute(self):
+        self._launch_selected_python(execute_on_robot=True)
 
     def start_simulation(self):
         self._launch_moveit(

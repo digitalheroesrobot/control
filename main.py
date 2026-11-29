@@ -342,7 +342,20 @@ def read_terminal_wrapper_pid(pid_path):
         return None
     path = Path(pid_path)
     wrapper_path = path.with_name(path.stem + ".wrapper.pid")
-    return read_terminal_pid(wrapper_path)
+    wrapper_pid = read_terminal_pid(wrapper_path)
+    if wrapper_pid is None:
+        return None
+
+    # Refuse to signal a stale/reused PID unless /proc confirms that it is
+    # still running this exact generated wrapper script.
+    runner_path = path.with_suffix(".sh")
+    try:
+        command_line = Path(f"/proc/{wrapper_pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    if str(runner_path).encode("utf-8") not in command_line:
+        return None
+    return wrapper_pid
 
 
 def stop_terminal_wrapper(wrapper_pid, graceful_seconds=7.0):

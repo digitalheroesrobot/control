@@ -3403,18 +3403,23 @@ class RobotStatusPage(QWidget):
         publisher_text = ", ".join(feedback_publishers) if feedback_publishers else "publisher not identified"
         age_text = f"{float(feedback_age):.3f}s" if feedback_age is not None else "unknown"
         freshness_text = "FRESH" if feedback_fresh is True else "STALE / UNVERIFIED"
-        self.joint_feedback_source_label.setText(
+        feedback_source_text = (
             f"RAW ROS FEEDBACK: /joint_states  |  AGE: {age_text}  |  {freshness_text}\n"
             f"PUBLISHER NODE(S): {publisher_text}  |  MSG STAMP: {feedback_stamp or 'not supplied'}"
         )
+        self.joint_feedback_source_label.setText(feedback_source_text)
         alarm_rows = set()
         self.joint_row_severity = {}
         self.joint_limit_excess = {}
         for row, name in enumerate(self.JOINT_NAMES):
             state = joint_states.get(name) or {}
             actual = actual_joints.get(name, state.get("actual_rad"))
-            planned = target_joints.get(name, state.get("target_rad"))
-            error = joint_errors.get(name, state.get("error_rad"))
+            planned = target_joints.get(name)
+            if planned is None:
+                planned = state.get("target_rad")
+            error = joint_errors.get(name)
+            if error is None:
+                error = state.get("error_rad")
             physical_low = state.get("physical_lower_rad")
             physical_high = state.get("physical_upper_rad")
             safe_low = state.get("safe_lower_rad")
@@ -3526,6 +3531,13 @@ class RobotStatusPage(QWidget):
                 key=self.joint_limit_excess.get
             )
             alarm_rows.add(worst_joint_row)
+            worst_joint_name = self.JOINT_NAMES[worst_joint_row]
+            worst_excess = self.joint_limit_excess[worst_joint_row]
+            self.joint_feedback_source_label.setText(
+                feedback_source_text
+                + f"\nLIMIT ALARM: MOTOR {worst_joint_row + 1} / "
+                + f"{worst_joint_name} / MAX RANGE EXCESS {worst_excess:.6f} rad"
+            )
         self.joint_alarm_rows = alarm_rows
         self._render_joint_alarm_rows()
 

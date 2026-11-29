@@ -3187,7 +3187,9 @@ class RobotStatusPage(QWidget):
             daemon=True,
         )
         self.telemetry_thread.start()
-        self.telemetry_reader_retry_at = 0.0
+        # If ros2 topic echo exits immediately, wait briefly before retrying;
+        # while it is alive the monitor leaves this subscriber untouched.
+        self.telemetry_reader_retry_at = time.monotonic() + 1.0
 
     def _stop_telemetry_reader(self):
         process = self.telemetry_process
@@ -3242,12 +3244,9 @@ class RobotStatusPage(QWidget):
             self.telemetry_process is not None
             and self.telemetry_process.poll() is None
         )
-        if not echo_running:
-            # Reconnect with a short backoff even when the player has already
-            # exited: its final ERROR snapshot may still be waiting on DDS.
-            self.telemetry_reader_retry_at = max(
-                self.telemetry_reader_retry_at, time.monotonic() + 0.5
-            )
+        if not echo_running and time.monotonic() >= self.telemetry_reader_retry_at:
+            # Reconnect even after player exit: its final ERROR snapshot may
+            # still be waiting on DDS. The reader is not stopped on completion.
             self._start_telemetry_reader()
             if running:
                 self.telemetry_status.setText("PLAYER RUNNING  /  CONNECTING TELEMETRY")
@@ -3551,8 +3550,9 @@ class RobotStatusPage(QWidget):
             viewer.setPlainText("NO SAVED ERROR RECORDS")
         else:
             blocks = []
-            for index, item in enumerate(records, start=1):
-                stamp = item.get("timestamp")
+            for index, record in enumerate(records, start=1):
+                item = record.get("telemetry") or record
+                stamp = item.get("timestamp") or record.get("recorded_at")
                 when = datetime.fromtimestamp(float(stamp)).astimezone().isoformat(
                     timespec="seconds"
                 ) if stamp else "TIME UNKNOWN"
@@ -3574,6 +3574,7 @@ class RobotStatusPage(QWidget):
                     f"ACTUAL TCP: {json.dumps(item.get('actual_pose'), ensure_ascii=False)}\\n"
                     f"POSITION ERROR (m): {item.get('position_error_m')}\\n"
                     f"ORIENTATION ERROR (rad): {item.get('orientation_error_rad')}\\n"
+                    f"PLAYER TRACEBACK: {record.get('exception_traceback', '--')}\\n"
                 )
             viewer.setPlainText("\\n".join(blocks))
         layout.addWidget(viewer, 1)

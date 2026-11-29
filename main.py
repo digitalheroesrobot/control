@@ -3187,7 +3187,7 @@ class MainWindow(QMainWindow):
 
         daemon_pids = []
         for line in result.stdout.splitlines():
-            match = re.match(r"\\s*(\\d+)\\s+(.*)", line.strip())
+            match = re.match(r"\s*(\d+)\s+(.*)", line.strip())
             if not match:
                 continue
             pid = int(match.group(1))

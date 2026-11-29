@@ -3636,8 +3636,11 @@ class RobotStatusPage(QWidget):
             f"SERVO STATUS: {data.get('servo_status') if data.get('servo_status') is not None else 'NOT RECEIVED'}",
             f"LAST ERROR: {data.get('last_error') or '--'}",
             "JOINT ERROR: planned MoveIt endpoint minus current /joint_states feedback.",
-            "TCP POSITION ERROR: Euclidean target-to-actual distance; XYZ row errors are shown in mm.",
-            "TCP ORIENTATION ERROR: quaternion geodesic angle; qx/qy/qz/qw rows show component differences."
+            "TCP SIGNED XYZ ERROR = ACTUAL - TARGET: positive means overshoot; negative means short of target.",
+            f"POSITION TOLERANCE: {position_tolerance * 1000.0:.2f} mm per XYZ axis.",
+            f"ORIENTATION TOLERANCE: {math.degrees(orientation_tolerance):.3f} deg geodesic quaternion error.",
+            "Quaternion component rows show sign-aligned ACTUAL - TARGET differences; the largest components blink when orientation tolerance is exceeded.",
+            "Servo table reports the last non-zero velocity command and the measured TCP pose before/after correction."
         ]
         if fault:
             self.fault_history_count.setText(
@@ -3671,13 +3674,13 @@ class RobotStatusPage(QWidget):
         csv_line = int(data.get("csv_line") or 0)
         row_index = csv_line - 2 if csv_line >= 2 else -1
         if 0 <= row_index < self.waypoint_table.rowCount():
-            if row_index != self.last_followed_waypoint_row:
-                self.waypoint_table.selectRow(row_index)
-                # Keep the active waypoint pinned to the fifth visible row.
-                self.waypoint_table.verticalScrollBar().setValue(
-                    max(0, row_index - 4)
-                )
-                self.last_followed_waypoint_row = row_index
+            self.waypoint_table.selectRow(row_index)
+            # Keep the active waypoint pinned to the fifth visible row on
+            # every telemetry update, even if the operator scrolls manually.
+            self.waypoint_table.verticalScrollBar().setValue(
+                max(0, row_index - 4)
+            )
+            self.last_followed_waypoint_row = row_index
 
     def show_fault_history(self):
         path = self.FAULT_HISTORY_PATH

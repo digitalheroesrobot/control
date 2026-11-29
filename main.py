@@ -2292,7 +2292,7 @@ class RobotStatusPage(QWidget):
 
         self.load_csv_table()
         try:
-            self._update_config_display(self._read_player_config(), str(self.config_path))
+            self._update_config_display(self._read_player_config())
         except Exception as exc:
             self.config_summary.setText(f"CONFIGURATION ERROR: {exc}")
         self.monitor_timer = QTimer(self)
@@ -2360,7 +2360,7 @@ class RobotStatusPage(QWidget):
             self.config_button.setEnabled(True)
         path_text = f"GUI CONFIG: {self.config_path}"
         if self.player_reported_config_path:
-            path_text += f"\nPLAYER LOADED: {self.player_reported_config_path}"
+            path_text += f"\nLAST PLAYER REPORTED: {self.player_reported_config_path}"
         self.config_path_label.setText(path_text)
         if not isinstance(config, dict):
             if runtime:
@@ -2414,7 +2414,7 @@ class RobotStatusPage(QWidget):
                 json.dump(updated, stream, indent=4, ensure_ascii=False)
                 stream.write("\n")
             os.replace(temporary, self.config_path)
-            self._update_config_display(updated, str(self.config_path))
+            self._update_config_display(updated)
             QMessageBox.information(
                 self, "Configuration Saved",
                 f"Settings saved successfully:\n{self.config_path}\n\n"

@@ -388,6 +388,98 @@ def stop_terminal_process_group(pgid, graceful_seconds=5.0):
     return not terminal_process_group_exists(pgid)
 
 
+
+# Persistent ownership registry for ROS process groups started by this Control Station.
+# It intentionally never scans or terminates unrelated ROS/RViz processes.
+ROS_SESSION_REGISTRY = (
+    Path.home() / ".config" / "openarmx_control_station" / "managed_ros_process_groups.json"
+)
+
+
+def _proc_start_time(pid):
+    """Return Linux /proc start-time ticks for PID, or None if it no longer exists."""
+    try:
+        stat = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8")
+        fields = stat[stat.rfind(")") + 2:].split()
+        return fields[19]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _read_ros_session_registry():
+    try:
+        data = json.loads(ROS_SESSION_REGISTRY.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _write_ros_session_registry(data):
+    ROS_SESSION_REGISTRY.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = ROS_SESSION_REGISTRY.with_suffix(".tmp")
+    temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    temp_path.replace(ROS_SESSION_REGISTRY)
+
+
+def register_managed_ros_group(process_attribute, pgid, label):
+    """Persist the identity of a process group created by this application."""
+    start_time = _proc_start_time(pgid)
+    if not start_time:
+        return
+    registry = _read_ros_session_registry()
+    registry[process_attribute] = {
+        "pgid": int(pgid),
+        "leader_start_time": start_time,
+        "label": str(label),
+    }
+    _write_ros_session_registry(registry)
+
+
+def unregister_managed_ros_group(process_attribute, pgid=None):
+    registry = _read_ros_session_registry()
+    entry = registry.get(process_attribute)
+    if entry is not None and (pgid is None or int(entry.get("pgid", -1)) == int(pgid)):
+        registry.pop(process_attribute, None)
+        _write_ros_session_registry(registry)
+
+
+def cleanup_previous_control_station_ros_groups():
+    """Stop only process groups previously recorded by this Control Station."""
+    registry = _read_ros_session_registry()
+    if not registry:
+        return True, []
+
+    stopped = []
+    remaining = {}
+    for key, entry in registry.items():
+        try:
+            pgid = int(entry["pgid"])
+            expected_start = str(entry["leader_start_time"])
+            label = str(entry.get("label", key))
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        # PID/PGID reuse protection: the leader must be the exact recorded process.
+        if pgid <= 1 or _proc_start_time(pgid) != expected_start:
+            continue
+        if not terminal_process_group_exists(pgid):
+            continue
+
+        if stop_terminal_process_group(pgid, graceful_seconds=5.0):
+            stopped.append(f"{label} (PGID {pgid})")
+        else:
+            remaining[key] = entry
+
+    _write_ros_session_registry(remaining)
+    if remaining:
+        details = ", ".join(
+            f"{v.get('label', k)} (PGID {v.get('pgid')})"
+            for k, v in remaining.items()
+        )
+        return False, stopped + [f"FAILED TO STOP: {details}"]
+    return True, stopped
+
+
 # ============================================================
 # PAGE 01 - DEVICE CONNECTION
 # ============================================================
@@ -1194,7 +1286,10 @@ class RobotControlPage(PlaceholderPage):
         pgid = self._read_process_group(process_attribute)
         if pgid:
             _, mode_name = self._process_info(process_attribute)
-            self.write_terminal(f"Managed process group established: {pgid}.", mode_name)
+            register_managed_ros_group(process_attribute, pgid, mode_name)
+            self.write_terminal(
+                f"Managed process group established and registered: {pgid}.", mode_name
+            )
 
     def _process_info(self, process_attribute):
         mapping = {
@@ -1527,6 +1622,7 @@ class RobotControlPage(PlaceholderPage):
         pid_path = self._pid_files.get(process_attribute)
         if pid_path:
             Path(pid_path).unlink(missing_ok=True)
+        unregister_managed_ros_group(process_attribute, pgid)
         self._process_groups.pop(process_attribute, None)
         self._stopping.discard(process_attribute)
         self._set_launch_button_state(process_attribute, False)
@@ -1755,101 +1851,6 @@ class RobotControlPage(PlaceholderPage):
                 names.append(self._process_info(attr)[1])
         return names
 
-    def _prepare_exclusive_robot_launch(self, requested_mode):
-        """Stop only robot services launched and tracked by this Control Station."""
-        managed = (
-            ("sim_process", "SIMULATION"),
-            ("real_process", "REAL ROBOT"),
-            ("servo_process", "LEFT SERVO"),
-        )
-        active_managed = []
-        for attr, label in managed:
-            process = getattr(self, attr)
-            pgid = self._read_process_group(attr) or self._process_groups.get(attr)
-            wrapper = read_terminal_wrapper_pid(self._pid_files.get(attr))
-            if (
-                (process is not None and process.state() != QProcess.ProcessState.NotRunning)
-                or terminal_process_group_exists(pgid)
-                or wrapper is not None
-            ):
-                active_managed.append((attr, label))
-
-        if not active_managed:
-            return True
-
-        details = [label for _, label in active_managed]
-        answer = QMessageBox.warning(
-            self,
-            "EXISTING CONTROL STATION SERVICE DETECTED",
-            f"Cannot start {requested_mode} while another Control Station robot mode is active.\n\n"
-            "Only services started and tracked by this Control Station instance will be stopped.\n"
-            "Other terminals, projects, and independently started ROS/RViz services will NOT be inspected or touched.\n\n"
-            "Detected:\n• " + "\n• ".join(details) +
-            "\n\nStop the listed Control Station services completely, then start the requested mode?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            self.write_terminal(
-                f"[{requested_mode}] Startup cancelled; existing services were left untouched.",
-                requested_mode,
-            )
-            return False
-
-        try:
-            for attr, label in active_managed:
-                process = getattr(self, attr)
-                pgid = self._read_process_group(attr) or self._process_groups.get(attr)
-                if pgid and terminal_process_group_exists(pgid):
-                    self._signal_process_group(pgid, signal.SIGINT, label)
-                    deadline = time.monotonic() + 5.0
-                    while time.monotonic() < deadline and terminal_process_group_exists(pgid):
-                        QApplication.processEvents()
-                        time.sleep(0.05)
-                    if terminal_process_group_exists(pgid):
-                        self._signal_process_group(pgid, signal.SIGTERM, label)
-                        deadline = time.monotonic() + 2.0
-                        while time.monotonic() < deadline and terminal_process_group_exists(pgid):
-                            QApplication.processEvents()
-                            time.sleep(0.05)
-                    if terminal_process_group_exists(pgid):
-                        self._signal_process_group(pgid, signal.SIGKILL, label)
-                    if terminal_process_group_exists(pgid):
-                        raise RuntimeError(f"{label} process group {pgid} is still alive.")
-
-                if process is not None and process.state() != QProcess.ProcessState.NotRunning:
-                    process.waitForFinished(1500)
-                    if process.state() != QProcess.ProcessState.NotRunning:
-                        process.kill()
-                        process.waitForFinished(1000)
-
-                self._process_groups.pop(attr, None)
-                self._stopping.discard(attr)
-                self._set_launch_button_state(attr, False)
-                self._process_info(attr)[0].setText("STATUS: STOPPED — READY FOR RESTART")
-
-            survivors = []
-            for attr, label in managed:
-                pgid = self._read_process_group(attr) or self._process_groups.get(attr)
-                if terminal_process_group_exists(pgid):
-                    survivors.append(label)
-            if survivors:
-                raise RuntimeError("Control Station service remains active: " + ", ".join(survivors))
-
-            self.write_terminal(
-                f"[{requested_mode}] Control Station-owned services stopped; starting requested mode.",
-                requested_mode,
-            )
-            return True
-        except Exception as exc:
-            QMessageBox.critical(
-                self, "ROBOT SERVICE SHUTDOWN FAILED",
-                f"The Control Station-owned service could not be confirmed fully stopped.\n\n"
-                f"{exc}\n\nThe new launch has been blocked."
-            )
-            self.write_terminal(f"[{requested_mode}] START BLOCKED: {exc}", requested_mode)
-            return False
-
     def start_backhome(self):
         if self.home_process is not None and self.home_process.state() != QProcess.ProcessState.NotRunning:
             self._stop_moveit("home_process")
@@ -2001,16 +2002,12 @@ class RobotControlPage(PlaceholderPage):
         )
 
     def start_simulation(self):
-        if not self._prepare_exclusive_robot_launch("SIMULATION"):
-            return
         self._launch_moveit(
             "run_bimanual_moveit_sim.sh", "sim_process",
             self.sim_status, "SIMULATION"
         )
 
     def start_left_servo(self):
-        if not self._prepare_exclusive_robot_launch("LEFT SERVO"):
-            return
         self._launch_moveit(
             None, "servo_process", self.servo_status, "LEFT SERVO",
             launch_command="ros2 launch openarmx_bimanual_moveit_config left_servo.launch.py",
@@ -2032,9 +2029,6 @@ class RobotControlPage(PlaceholderPage):
             QMessageBox.StandardButton.No
         )
         if answer != QMessageBox.StandardButton.Yes:
-            return
-
-        if not self._prepare_exclusive_robot_launch("REAL ROBOT"):
             return
 
         self._launch_moveit(
@@ -3718,6 +3712,21 @@ def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
+
+    # Clean up only ROS/RViz process groups recorded by this Control Station
+    # during a previous run. Other projects and terminal sessions are untouched.
+    cleanup_ok, cleanup_details = cleanup_previous_control_station_ros_groups()
+    if cleanup_details:
+        print("[STARTUP ROS CLEANUP] " + " | ".join(cleanup_details), flush=True)
+    if not cleanup_ok:
+        QMessageBox.critical(
+            None,
+            "CONTROL STATION ROS CLEANUP FAILED",
+            "A ROS service started by a previous Control Station session could not "
+            "be fully stopped. The application will not start another ROS session.\n\n"
+            + "\n".join(cleanup_details)
+        )
+        return
 
     window = MainWindow()
     window.show()

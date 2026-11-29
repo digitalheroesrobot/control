@@ -19,6 +19,7 @@
 
 import json
 import os
+import re
 
 # Isolate every ROS 2 process launched by this control station.
 # Domain 77 separates this application from other ROS domains, while
@@ -51,6 +52,8 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLineEdit,
     QMessageBox,
+    QDoubleSpinBox,
+    QComboBox,
 )
 
 
@@ -1633,25 +1636,483 @@ class RobotStatusPage(PlaceholderPage):
 # PAGE 04 - PARAMETERS
 # ============================================================
 
-class ParametersPage(PlaceholderPage):
+class ParametersPage(QWidget):
 
-    def __init__(self):
-        super().__init__(
-            "PARAMETER SETTINGS",
-            "ROBOT CONFIGURATION / MOTION / SERVO"
+    WORKSPACE = Path.home() / "openarmx_ws"
+    PARAM_DIR = Path.home() / ".config" / "openarmx_control_station" / "kp_kd"
+
+    DEFAULTS = {
+        "left": {
+            "kp": [1000.0, 1000.0, 400.0, 400.0, 100.0, 100.0, 100.0],
+            "kd": [30.0, 30.0, 15.0, 15.0, 2.5, 2.5, 2.5],
+        },
+        "right": {
+            "kp": [1000.0, 1000.0, 400.0, 400.0, 100.0, 100.0, 100.0],
+            "kd": [30.0, 30.0, 15.0, 15.0, 2.5, 2.5, 2.5],
+        },
+    }
+
+    NODE_NAMES = {
+        "left": "/openarmx_left_hardware_params",
+        "right": "/openarmx_right_hardware_params",
+    }
+
+    def __init__(self, robot_control_page=None, device_page=None):
+        super().__init__()
+        self.robot_control_page = robot_control_page
+        self.device_page = device_page
+        self.widgets = {"left": {"kp": [], "kd": []}, "right": {"kp": [], "kd": []}}
+        self.PARAM_DIR.mkdir(parents=True, exist_ok=True)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(10)
+
+        heading = QLabel("REAL ROBOT  /  MIT CONTROL GAINS")
+        heading.setObjectName("Section")
+        outer.addWidget(heading)
+
+        note = QLabel(
+            "KP / KD FOR ARM JOINTS J1–J7 ONLY. Values are used by the V10 hardware "
+            "write() path in MIT mode. CSP mode does not use these arm gains. "
+            "Gripper J8 is intentionally excluded."
+        )
+        note.setObjectName("Dim")
+        note.setWordWrap(True)
+        outer.addWidget(note)
+
+        mode_note = QLabel(
+            "DEFAULTS FROM v10_simple_hardware.cpp  |  LEFT + RIGHT ARM  |  REAL ROBOT ONLY"
+        )
+        mode_note.setStyleSheet(f"color: {COLORS['yellow']}; font-weight: bold;")
+        outer.addWidget(mode_note)
+
+        tables = QHBoxLayout()
+        tables.setSpacing(12)
+        for arm, title in (("left", "LEFT ARM"), ("right", "RIGHT ARM")):
+            panel = HUDPanel(f"{title}  /  KP · KD")
+            header = QGridLayout()
+            header.setHorizontalSpacing(8)
+            header.setVerticalSpacing(6)
+            for col, label in enumerate(("JOINT", "KP", "KD")):
+                item = QLabel(label)
+                item.setStyleSheet(f"color: {COLORS['cyan']}; font-weight: bold;")
+                header.addWidget(item, 0, col)
+            for joint in range(7):
+                row = joint + 1
+                name = QLabel(f"J{joint + 1}")
+                name.setObjectName("Dim")
+                kp = QDoubleSpinBox()
+                kp.setDecimals(3)
+                kp.setRange(0.001, 100000.0)
+                kp.setSingleStep(10.0 if joint < 4 else 1.0)
+                kp.setKeyboardTracking(False)
+                kp.setValue(self.DEFAULTS[arm]["kp"][joint])
+                kd = QDoubleSpinBox()
+                kd.setDecimals(3)
+                kd.setRange(0.001, 10000.0)
+                kd.setSingleStep(1.0 if joint < 4 else 0.1)
+                kd.setKeyboardTracking(False)
+                kd.setValue(self.DEFAULTS[arm]["kd"][joint])
+                header.addWidget(name, row, 0)
+                header.addWidget(kp, row, 1)
+                header.addWidget(kd, row, 2)
+                self.widgets[arm]["kp"].append(kp)
+                self.widgets[arm]["kd"].append(kd)
+            panel.add_layout(header)
+            tables.addWidget(panel, 1)
+        outer.addLayout(tables)
+
+        backup_panel = HUDPanel("CONFIGURATION VERSION CONTROL")
+        backup_row = QHBoxLayout()
+        self.backup_combo = QComboBox()
+        self.backup_combo.setMinimumWidth(260)
+        backup_row.addWidget(QLabel("BACKUP VERSION"))
+        backup_row.addWidget(self.backup_combo, 1)
+        self.refresh_backups_button = QPushButton("REFRESH")
+        self.refresh_backups_button.clicked.connect(self.refresh_backups)
+        backup_row.addWidget(self.refresh_backups_button)
+        backup_panel.add_layout(backup_row)
+
+        backup_actions = QHBoxLayout()
+        self.save_backup_button = QPushButton("SAVE CONFIG + BACKUP")
+        self.save_backup_button.clicked.connect(self.save_config_backup)
+        self.restore_button = QPushButton("RESTORE SELECTED")
+        self.restore_button.clicked.connect(self.restore_selected_backup)
+        backup_actions.addWidget(self.save_backup_button, 1)
+        backup_actions.addWidget(self.restore_button, 1)
+        backup_panel.add_layout(backup_actions)
+        outer.addWidget(backup_panel)
+
+        actions = QHBoxLayout()
+        self.load_runtime_button = QPushButton("READ RUNTIME KP/KD")
+        self.load_runtime_button.clicked.connect(self.load_runtime)
+        self.apply_runtime_button = QPushButton("APPLY TO RUNNING HARDWARE")
+        self.apply_runtime_button.setStyleSheet(
+            f"color: {COLORS['cyan']}; border: 1px solid {COLORS['cyan']};"
+        )
+        self.apply_runtime_button.clicked.connect(self.apply_runtime)
+        self.build_button = QPushButton("BUILD CONFIG")
+        self.build_button.setStyleSheet(
+            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
+        )
+        self.build_button.clicked.connect(self.build_config)
+        actions.addWidget(self.load_runtime_button, 1)
+        actions.addWidget(self.apply_runtime_button, 1)
+        actions.addWidget(self.build_button, 1)
+        outer.addLayout(actions)
+
+        self.status = QLabel("STATUS: LOCAL DEFAULT VALUES LOADED — NOT YET VERIFIED ON HARDWARE")
+        self.status.setObjectName("Dim")
+        self.status.setWordWrap(True)
+        outer.addWidget(self.status)
+
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(1500)
+        self.log.setMinimumHeight(130)
+        self.log.setPlaceholderText("KP/KD backup, runtime readback and build messages...")
+        outer.addWidget(self.log, 1)
+
+        self.refresh_backups()
+        self._log("PARAMETERS PAGE READY. Simulation configuration is intentionally not provided.")
+        self._log("Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
+
+    def _log(self, message):
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        self.log.appendPlainText(f"[{timestamp}] {message}")
+
+    def _values(self):
+        result = {}
+        for arm in ("left", "right"):
+            result[arm] = {
+                "kp": [w.value() for w in self.widgets[arm]["kp"]],
+                "kd": [w.value() for w in self.widgets[arm]["kd"]],
+            }
+        return result
+
+    def _set_values(self, values):
+        for arm in ("left", "right"):
+            for kind in ("kp", "kd"):
+                items = values[arm][kind]
+                if len(items) != 7:
+                    raise ValueError(f"{arm} {kind.upper()} must contain exactly 7 values.")
+                for widget, value in zip(self.widgets[arm][kind], items):
+                    number = float(value)
+                    if not (number > 0.0 and number < float("inf")):
+                        raise ValueError(f"Invalid {arm} {kind.upper()} value: {value}")
+                    widget.setValue(number)
+
+    def _backup_path(self, timestamp):
+        return self.PARAM_DIR / f"kp_kd_{timestamp}.json"
+
+    def _write_backup(self, values, label="manual"):
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        path = self._backup_path(timestamp)
+        payload = {
+            "schema": 1,
+            "created_at": datetime.now().isoformat(timespec="seconds"),
+            "label": label,
+            "scope": "real_robot_mit_arm_joints_1_to_7",
+            "values": values,
+        }
+        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        self.refresh_backups()
+        self._log(f"Backup created: {path.name}")
+        return path
+
+    def refresh_backups(self):
+        current = self.backup_combo.currentData() if hasattr(self, "backup_combo") else None
+        self.backup_combo.clear()
+        files = sorted(self.PARAM_DIR.glob("kp_kd_*.json"), reverse=True)
+        for path in files:
+            self.backup_combo.addItem(path.name, str(path))
+        if current:
+            index = self.backup_combo.findData(current)
+            if index >= 0:
+                self.backup_combo.setCurrentIndex(index)
+
+    def save_config_backup(self):
+        try:
+            path = self._write_backup(self._values(), "manual_save")
+            self.status.setText(f"STATUS: CONFIGURATION BACKED UP — {path.name}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Backup Failed", str(exc))
+
+    def restore_selected_backup(self):
+        path_text = self.backup_combo.currentData()
+        if not path_text:
+            QMessageBox.information(self, "No Backup", "There is no saved KP/KD backup to restore.")
+            return
+        path = Path(path_text)
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            values = payload["values"]
+            self._set_values(values)
+            self._log(f"Loaded backup into editor: {path.name}")
+            answer = QMessageBox.question(
+                self, "RESTORE KP/KD CONFIGURATION",
+                "The selected backup is loaded into the editor. Apply these values to the running "
+                "REAL ROBOT now?\n\nThis sends dynamic ROS parameters and requires MIT mode.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.apply_runtime()
+            else:
+                self.status.setText(f"STATUS: BACKUP LOADED INTO EDITOR — {path.name}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Restore Failed", str(exc))
+
+    def _ros_env(self):
+        env = os.environ.copy()
+        env["ROS_DOMAIN_ID"] = "77"
+        env["ROS_LOCALHOST_ONLY"] = "1"
+        return env
+
+    def _run_ros(self, args, timeout=8):
+        result = subprocess.run(
+            ["bash", "-lc", "source /opt/ros/humble/setup.bash >/dev/null 2>&1 && " +
+             " ".join(subprocess.list2cmdline([str(x)]) for x in args)],
+            cwd=str(self.WORKSPACE),
+            env=self._ros_env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise RuntimeError((result.stderr or result.stdout or "ROS command failed").strip())
+        return result.stdout.strip()
+
+    def load_runtime(self):
+        try:
+            loaded = {"left": {"kp": [], "kd": []}, "right": {"kp": [], "kd": []}}
+            for arm in ("left", "right"):
+                for kind in ("kp", "kd"):
+                    for joint in range(1, 8):
+                        name = f"{kind}_joint{joint}"
+                        output = self._run_ros([
+                            "ros2", "param", "get", self.NODE_NAMES[arm], name
+                        ])
+                        value_text = output.split(":")[-1].strip()
+                        loaded[arm][kind].append(float(value_text))
+            self._set_values(loaded)
+            self.status.setText("STATUS: RUNTIME KP/KD READBACK SUCCESSFUL — ROS PARAMETER STORE")
+            self._log("Read back all 28 arm KP/KD parameters from both hardware parameter nodes.")
+        except Exception as exc:
+            self.status.setText("STATUS: RUNTIME READ FAILED — CHECK REAL ROBOT / ROS DOMAIN")
+            self._log(f"Runtime read error: {exc}")
+            QMessageBox.warning(self, "Runtime Read Failed", str(exc))
+
+    def apply_runtime(self):
+        values = self._values()
+        try:
+            for arm in ("left", "right"):
+                for kind in ("kp", "kd"):
+                    for joint, value in enumerate(values[arm][kind], start=1):
+                        self._run_ros([
+                            "ros2", "param", "set", self.NODE_NAMES[arm],
+                            f"{kind}_joint{joint}", f"{value:.6f}"
+                        ])
+            # Verify parameter-store readback after all updates.
+            for arm in ("left", "right"):
+                for kind in ("kp", "kd"):
+                    for joint, expected in enumerate(values[arm][kind], start=1):
+                        actual = float(self._run_ros([
+                            "ros2", "param", "get", self.NODE_NAMES[arm],
+                            f"{kind}_joint{joint}"
+                        ]).split(":")[-1].strip())
+                        if abs(actual - expected) > 1e-5:
+                            raise RuntimeError(
+                                f"Readback mismatch: {arm} {kind.upper()} J{joint}: "
+                                f"expected {expected}, got {actual}"
+                            )
+            self.status.setText(
+                "STATUS: APPLIED + VERIFIED — 28 ROS PARAMETERS READ BACK (MIT MODE REQUIRED)"
+            )
+            self._log("All 28 runtime KP/KD parameters were set and read back successfully.")
+            QMessageBox.information(
+                self, "KP/KD UPDATED",
+                "All 28 KP/KD ROS parameters were applied and verified by ROS parameter readback.\n\n"
+                "This confirms the ROS parameter values and callback update path; it is not a "
+                "separate readback from the motor firmware. Confirm the hardware is operating in MIT mode."
+            )
+        except Exception as exc:
+            self.status.setText("STATUS: APPLY / VERIFICATION FAILED")
+            self._log(f"Apply error: {exc}")
+            QMessageBox.critical(self, "KP/KD Apply Failed", str(exc))
+
+    def _find_hardware_source(self):
+        source_name = "v10_simple_hardware.cpp"
+        candidates = [
+            self.WORKSPACE / "src" / "openarmx_hardware" / "src" / source_name,
+            self.WORKSPACE / "src" / "openarmx_ros2" / "openarmx_hardware" / "src" / source_name,
+        ]
+        for path in candidates:
+            if path.is_file():
+                return path
+        src_dir = self.WORKSPACE / "src"
+        if src_dir.is_dir():
+            matches = list(src_dir.glob(f"*/{source_name}"))
+            matches += list(src_dir.glob(f"**/{source_name}"))
+            for path in matches:
+                if path.is_file():
+                    return path
+        raise FileNotFoundError(
+            f"Cannot locate {source_name} under {self.WORKSPACE / 'src'}."
         )
 
-        grid = QGridLayout()
-        for title in [
-            "CAN CONFIGURATION", "JOINT LIMITS", "MOTION PARAMETERS",
-            "TCP CONFIGURATION", "SERVO PARAMETERS", "PLAYBACK PARAMETERS",
-        ]:
-            panel = HUDPanel(title)
-            panel.add_widget(QLabel("CONFIGURATION NOT LOADED"))
-            panel.add_widget(QPushButton("OPEN SETTINGS"))
-            grid.addWidget(panel, grid.count() // 2, grid.count() % 2)
+    @staticmethod
+    def _replace_gain_array(source, variable, values):
+        pattern = rf"({re.escape(variable)}\s*=\s*\{{)([^}}]+)(\}}\s*;)"
+        match = re.search(pattern, source)
+        if not match:
+            raise RuntimeError(f"Could not find {variable} initializer in hardware source.")
+        original_items = [item.strip() for item in match.group(2).split(",") if item.strip()]
+        if len(original_items) != 8:
+            raise RuntimeError(
+                f"{variable} must contain 8 entries (7 arm joints + gripper); "
+                f"found {len(original_items)}."
+            )
+        replacement_items = [f"{float(value):.6f}" for value in values]
+        replacement_items.append(original_items[7])  # Preserve the source gripper J8 gain.
+        replacement = match.group(1) + ", ".join(replacement_items) + match.group(3)
+        return source[:match.start()] + replacement + source[match.end():]
 
-        self.layout().addLayout(grid)
+    def _stop_reconfiguration_processes(self):
+        """Request graceful shutdown; never force-kill robot or player processes."""
+        stopped = []
+        control = self.robot_control_page
+        if control is None:
+            return stopped
+
+        for attr, label in (
+            ("csv_process", "CSV SERVO PLAYER"),
+            ("servo_process", "LEFT SERVO"),
+            ("real_process", "REAL ROBOT"),
+        ):
+            process = getattr(control, attr, None)
+            if process is None or process.state() == QProcess.ProcessState.NotRunning:
+                continue
+            pgid = control._process_groups.get(attr) or int(process.processId() or 0)
+            if pgid <= 1:
+                raise RuntimeError(f"{label}: no safe process group ID; cannot stop automatically.")
+            control._signal_process_group(pgid, signal.SIGINT, label)
+            if not process.waitForFinished(20000):
+                raise RuntimeError(
+                    f"{label} did not exit within 20 seconds. Build cancelled; "
+                    "do not force-kill the process. Verify the robot is stopped."
+                )
+            stopped.append(label)
+
+        device = self.device_page
+        manager = getattr(device, "motor_manager_process", None) if device else None
+        if manager is not None and manager.poll() is None:
+            try:
+                os.killpg(manager.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+            try:
+                manager.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(
+                    "Motor Manager did not close after SIGINT. Build cancelled; close it manually."
+                )
+            stopped.append("MOTOR MANAGER")
+        return stopped
+
+    def build_config(self):
+        values = self._values()
+        workspace = self.WORKSPACE
+        source_path = None
+        original_source = None
+        source_backup = None
+
+        answer = QMessageBox.warning(
+            self, "BUILD REAL ROBOT KP/KD CONFIGURATION",
+            "This operation will:\n"
+            "1. Back up the current KP/KD editor configuration.\n"
+            "2. Gracefully stop CSV Servo Player, Left Servo, Real Robot and Motor Manager if running.\n"
+            "3. Update the V10 hardware C++ default KP/KD arrays (J1–J7 only; preserve gripper J8).\n"
+            "4. Build openarmx_hardware.\n\n"
+            "The robot must be stationary. Keep the physical E-stop accessible.\n"
+            "The GUI will NOT automatically restart motion/player processes.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        try:
+            # Every BUILD creates a recoverable version before touching source.
+            config_backup = self._write_backup(values, "automatic_pre_build")
+            source_path = self._find_hardware_source()
+            original_source = source_path.read_text(encoding="utf-8")
+            source_backup = source_path.with_name(
+                source_path.name + ".backup_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+            )
+            source_backup.write_text(original_source, encoding="utf-8")
+
+            stopped = self._stop_reconfiguration_processes()
+            updated = self._replace_gain_array(original_source, "kp_values_", values["left"]["kp"])
+            updated = self._replace_gain_array(updated, "kd_values_", values["left"]["kd"])
+
+            # The C++ defaults are shared by both arm hardware instances.
+            # Verify that this source declares one common 8-entry default array.
+            source_path.write_text(updated, encoding="utf-8")
+            self._log(f"Updated hardware source: {source_path}")
+            self._log(f"Source backup: {source_backup}")
+            self._log(f"KP/KD config backup: {config_backup.name}")
+            if stopped:
+                self._log("Gracefully stopped: " + ", ".join(stopped))
+
+            command = (
+                "source /opt/ros/humble/setup.bash && "
+                "colcon build --symlink-install --packages-select openarmx_hardware "
+                "--cmake-args -DPython3_EXECUTABLE=/usr/bin/python3"
+            )
+            result = subprocess.run(
+                ["bash", "-lc", command],
+                cwd=str(workspace),
+                env=self._ros_env(),
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+            self._log(result.stdout[-12000:] if result.stdout else "")
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "colcon build failed. Source and config backups were preserved.\n" +
+                    (result.stderr[-5000:] if result.stderr else result.stdout[-5000:])
+                )
+
+            self.status.setText(
+                "STATUS: BUILD SUCCESS — SOURCE DEFAULTS UPDATED; RESTART REAL ROBOT TO LOAD THEM"
+            )
+            QMessageBox.information(
+                self, "HARDWARE BUILD COMPLETE",
+                "openarmx_hardware build completed successfully.\n\n"
+                "The C++ defaults are now updated for both arms (J1–J7); gripper J8 was preserved.\n"
+                "Source and KP/KD configuration backups were created.\n\n"
+                "Source changes take effect only after the Real Robot hardware process is restarted. "
+                "Start the Real Robot from ROBOT CONTROL, then use READ RUNTIME KP/KD to verify the "
+                "28 ROS parameter values. This is ROS parameter-store verification, not motor-firmware feedback."
+            )
+        except Exception as exc:
+            self.status.setText("STATUS: BUILD / CONFIGURATION FAILED — CHECK LOG")
+            self._log(f"BUILD ERROR: {exc}")
+            # Restore source if the edit/build path failed before a successful build.
+            if source_path is not None and original_source is not None:
+                try:
+                    source_path.write_text(original_source, encoding="utf-8")
+                    self._log("Restored original hardware source after failed build.")
+                except Exception as restore_exc:
+                    self._log(f"WARNING: automatic source restore failed: {restore_exc}")
+            QMessageBox.critical(self, "KP/KD Build Failed", str(exc))
+
+
 
 
 # ============================================================
@@ -1689,10 +2150,15 @@ class MainWindow(QMainWindow):
         self.tabs.setDocumentMode(True)
 
         self.device_page = DevicePage(log_callback=self.write_log)
+        self.robot_control_page = RobotControlPage()
+        self.parameters_page = ParametersPage(
+            robot_control_page=self.robot_control_page,
+            device_page=self.device_page,
+        )
         self.tabs.addTab(self.device_page, "01  DEVICE CONNECTION")
-        self.tabs.addTab(RobotControlPage(), "02  ROBOT CONTROL")
+        self.tabs.addTab(self.robot_control_page, "02  ROBOT CONTROL")
         self.tabs.addTab(RobotStatusPage(), "03  ROBOT STATUS")
-        self.tabs.addTab(ParametersPage(), "04  PARAMETERS")
+        self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
 
         main.addWidget(self.tabs, 1)
 

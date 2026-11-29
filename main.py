@@ -2419,7 +2419,7 @@ class RobotStatusPage(QWidget):
         joint_panel = HUDPanel("LEFT ARM JOINT FEEDBACK  /  RAD")
         self.joint_table = QTableWidget(7, 6)
         self.joint_table.setHorizontalHeaderLabels(
-            ["JOINT", "PLAN", "ACTUAL", "ERROR", "LIMIT RANGE", "STATE"]
+            ["JOINT", "PLAN", "ACTUAL", "ERROR", "SAFE RANGE", "PHYSICAL RANGE"]
         )
         self._configure_table(self.joint_table)
         self.joint_table.setMinimumHeight(300)
@@ -2430,11 +2430,18 @@ class RobotStatusPage(QWidget):
         )
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
+        self.joint_row_severity = {}
+        self.joint_feedback_source_label = QLabel(
+            "FEEDBACK SOURCE: /joint_states  |  WAITING FOR FRESH ROS JOINTSTATE"
+        )
+        self.joint_feedback_source_label.setObjectName("Dim")
+        self.joint_feedback_source_label.setWordWrap(True)
         for row, name in enumerate(self.JOINT_NAMES):
             self.joint_table.setItem(row, 0, QTableWidgetItem(name.replace("openarmx_left_joint", "J")))
             for col in range(1, 6):
                 self.joint_table.setItem(row, col, QTableWidgetItem("--"))
         joint_panel.add_widget(self.joint_table)
+        joint_panel.add_widget(self.joint_feedback_source_label)
         live_grid.addWidget(joint_panel, 0, 0)
 
         tcp_panel = HUDPanel("WAYPOINT -- / --")
@@ -2920,14 +2927,7 @@ class RobotStatusPage(QWidget):
                         item.setForeground(QColor(foreground))
             else:
                 # Non-alarm rows retain their normal severity-based styling.
-                state_item = self.joint_table.item(row, 5)
-                status = state_item.text() if state_item is not None else ""
-                severity = (
-                    "warning" if status == "OUTSIDE SAFE RANGE"
-                    else "critical" if status == "PLAN OUTSIDE SAFE"
-                    else "unknown" if status in ("NO FEEDBACK", "NO PLAN")
-                    else "normal"
-                )
+                severity = self.joint_row_severity.get(row, "unknown")
                 for column in range(1, self.joint_table.columnCount()):
                     self._color_cell(self.joint_table, row, column, severity)
 
@@ -3189,6 +3189,10 @@ class RobotStatusPage(QWidget):
                 self._color_cell(self.joint_limit_table, row, column, "unknown")
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
+        self.joint_row_severity = {}
+        self.joint_feedback_source_label.setText(
+            "FEEDBACK SOURCE: /joint_states  |  WAITING FOR FRESH ROS JOINTSTATE"
+        )
         self._render_joint_alarm_rows()
         self.tcp_panel.heading.setText("WAYPOINT -- / --")
         self.tcp_alarm_rows = set()
@@ -3447,7 +3451,19 @@ class RobotStatusPage(QWidget):
         target_joints = data.get("joint_target_rad") or {}
         joint_errors = data.get("joint_error_rad") or {}
         joint_states = data.get("joint_limit_state") or {}
+        feedback_age = data.get("joint_feedback_age_sec")
+        feedback_fresh = data.get("joint_feedback_fresh")
+        feedback_publishers = data.get("joint_feedback_publishers") or []
+        feedback_stamp = data.get("joint_feedback_stamp")
+        publisher_text = ", ".join(feedback_publishers) if feedback_publishers else "publisher not identified"
+        age_text = f"{float(feedback_age):.3f}s" if feedback_age is not None else "unknown"
+        freshness_text = "FRESH" if feedback_fresh is True else "STALE / UNVERIFIED"
+        self.joint_feedback_source_label.setText(
+            f"RAW ROS FEEDBACK: /joint_states  |  AGE: {age_text}  |  {freshness_text}\n"
+            f"PUBLISHER NODE(S): {publisher_text}  |  MSG STAMP: {feedback_stamp or 'not supplied'}"
+        )
         alarm_rows = set()
+        self.joint_row_severity = {}
         for row, name in enumerate(self.JOINT_NAMES):
             state = joint_states.get(name) or {}
             actual = actual_joints.get(name, state.get("actual_rad"))
@@ -3462,11 +3478,16 @@ class RobotStatusPage(QWidget):
             self._set_cell(self.joint_table, row, 1, self._fmt(planned, 5))
             self._set_cell(self.joint_table, row, 2, self._fmt(actual, 5))
             self._set_cell(self.joint_table, row, 3, self._fmt(error, 5))
-            limit_text = (
-                f"[{self._fmt(physical_low, 3)}, {self._fmt(physical_high, 3)}]"
+            safe_text = (
+                f"[{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}]"
+                if safe_low is not None and safe_high is not None else "--"
+            )
+            physical_text = (
+                f"[{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}]"
                 if physical_low is not None and physical_high is not None else "--"
             )
-            self._set_cell(self.joint_table, row, 4, limit_text)
+            self._set_cell(self.joint_table, row, 4, safe_text)
+            self._set_cell(self.joint_table, row, 5, physical_text)
 
             actual_outside_physical = (
                 actual is not None and physical_low is not None and physical_high is not None
@@ -3497,17 +3518,18 @@ class RobotStatusPage(QWidget):
                 status, severity = "NO PLAN", "unknown"
             else:
                 status, severity = "IN RANGE", "normal"
-            self._set_cell(self.joint_table, row, 5, status)
+            self.joint_row_severity[row] = severity
 
             tooltip = (
                 f"Joint: {name}\\n"
-                f"Physical range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\\n"
-                f"Safe range: [{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}] rad\\n"
+                f"SAFE range (physical limits adjusted by configured margin): "
+                f"[{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}] rad\\n"
+                f"PHYSICAL range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\\n"
                 f"Plan: {self._fmt(planned, 5)} rad\\n"
                 f"Actual: {self._fmt(actual, 5)} rad\\n"
                 f"Error (PLAN - ACTUAL): {self._fmt(error, 5)} rad"
             )
-            for column in range(6):
+            for column in range(self.joint_table.columnCount()):
                 item = self.joint_table.item(row, column)
                 if item is not None:
                     item.setToolTip(tooltip)

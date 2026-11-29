@@ -1757,9 +1757,16 @@ class ParametersPage(QWidget):
             f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
         )
         self.build_button.clicked.connect(self.build_config)
+        self.restart_verify_button = QPushButton("RESTART REAL ROBOT + VERIFY")
+        self.restart_verify_button.setStyleSheet(
+            f"color: {COLORS['green']}; border: 1px solid {COLORS['green']};"
+        )
+        self.restart_verify_button.clicked.connect(self.restart_real_robot_and_verify)
+        self.restart_verify_button.setEnabled(False)
         actions.addWidget(self.load_runtime_button, 1)
         actions.addWidget(self.apply_runtime_button, 1)
         actions.addWidget(self.build_button, 1)
+        actions.addWidget(self.restart_verify_button, 1)
         outer.addLayout(actions)
 
         self.status = QLabel("STATUS: LOCAL DEFAULT VALUES LOADED — NOT YET VERIFIED ON HARDWARE")
@@ -2022,6 +2029,30 @@ class ParametersPage(QWidget):
             stopped.append("MOTOR MANAGER")
         return stopped
 
+    def restart_real_robot_and_verify(self):
+        control = self.robot_control_page
+        if control is None:
+            QMessageBox.warning(self, "Robot Control Unavailable", "ROBOT CONTROL page is not connected.")
+            return
+        process = control.real_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            QMessageBox.information(
+                self, "Real Robot Already Running",
+                "The Real Robot process is already running. Use READ RUNTIME KP/KD to verify it."
+            )
+            self.load_runtime()
+            return
+
+        # start_real_robot() includes its own explicit physical-motion confirmation.
+        control.start_real_robot()
+        process = control.real_process
+        if process is not None and process.state() != QProcess.ProcessState.NotRunning:
+            self.status.setText("STATUS: REAL ROBOT RESTARTING — RUNTIME VERIFY SCHEDULED")
+            self._log("Real Robot launch requested. Waiting 25 seconds before ROS parameter readback.")
+            QTimer.singleShot(25000, self.load_runtime)
+        else:
+            self._log("Real Robot restart was cancelled or could not be started.")
+
     def build_config(self):
         values = self._values()
         workspace = self.WORKSPACE
@@ -2108,6 +2139,7 @@ class ParametersPage(QWidget):
             self.status.setText(
                 "STATUS: BUILD SUCCESS — SOURCE DEFAULTS UPDATED; RESTART REAL ROBOT TO LOAD THEM"
             )
+            self.restart_verify_button.setEnabled(True)
             QMessageBox.information(
                 self, "HARDWARE BUILD COMPLETE",
                 "openarmx_hardware build completed successfully.\n\n"

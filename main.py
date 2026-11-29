@@ -2123,7 +2123,7 @@ class RobotControlPage(PlaceholderPage):
             QMessageBox.critical(
                 self,
                 "Python Program Not Found",
-                f"Cannot find selected Python program:\\n{script_path}"
+                f"Cannot find selected Python program:\n{script_path}"
             )
             self.csv_status.setText("STATUS: PYTHON PROGRAM NOT FOUND")
             return None
@@ -2163,7 +2163,7 @@ class RobotControlPage(PlaceholderPage):
                 QMessageBox.critical(
                     self,
                     "Cannot Verify CSV Player",
-                    f"Cannot read selected player source:\\n{script_path}\\n\\n{exc}"
+                    f"Cannot read selected player source:\n{script_path}\n\n{exc}"
                 )
                 return
 
@@ -2195,14 +2195,14 @@ class RobotControlPage(PlaceholderPage):
             answer = QMessageBox.warning(
                 self,
                 "PYTHON PROGRAM EXECUTION",
-                "The selected Python program will be executed.\\n\\n"
-                f"PROGRAM:\\n{script_path}\\n\\n"
-                "If this program commands the real robot, the robot may move.\\n\\n"
+                "The selected Python program will be executed.\n\n"
+                f"PROGRAM:\n{script_path}\n\n"
+                "If this program commands the real robot, the robot may move.\n\n"
                 "STOP & HOLD sends SIGINT to the managed process group. "
                 "A selected custom script must implement its own safe "
                 "SIGINT / trajectory-cancellation handling; the Control "
                 "Station cannot guarantee that an arbitrary script will "
-                "stop the robot safely.\\n\\n"
+                "stop the robot safely.\n\n"
                 "Confirm the robot workspace is clear. Continue?",
                 QMessageBox.StandardButton.Yes
                 | QMessageBox.StandardButton.No,
@@ -3592,16 +3592,16 @@ class RobotStatusPage(QWidget):
             self.joint_row_severity[row] = severity
 
             tooltip = (
-                f"Joint: {name}\\n"
+                f"Joint: {name}\n"
                 f"SAFE range (physical limits adjusted by configured margin): "
-                f"[{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}] rad\\n"
-                f"PHYSICAL range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\\n"
-                f"Plan endpoint: {self._fmt(planned, 5)} rad\\n"
-                f"Plan trajectory min/max: {self._fmt(trajectory_min, 5)} / {self._fmt(trajectory_max, 5)} rad\\n"
-                f"PLAN LIMIT EXCESS: {self._fmt(plan_excess, 6)} rad\\n"
-                f"ACTUAL LIMIT EXCESS: {self._fmt(actual_excess, 6)} rad\\n"
-                f"Actual: {self._fmt(actual, 5)} rad\\n"
-                f"Feedback topic: /joint_states; age: {age_text}; freshness: {freshness_text}; publishers: {publisher_text}\\n"
+                f"[{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}] rad\n"
+                f"PHYSICAL range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\n"
+                f"Plan endpoint: {self._fmt(planned, 5)} rad\n"
+                f"Plan trajectory min/max: {self._fmt(trajectory_min, 5)} / {self._fmt(trajectory_max, 5)} rad\n"
+                f"PLAN LIMIT EXCESS: {self._fmt(plan_excess, 6)} rad\n"
+                f"ACTUAL LIMIT EXCESS: {self._fmt(actual_excess, 6)} rad\n"
+                f"Actual: {self._fmt(actual, 5)} rad\n"
+                f"Feedback topic: /joint_states; age: {age_text}; freshness: {freshness_text}; publishers: {publisher_text}\n"
                 f"Error (PLAN - ACTUAL): {self._fmt(error, 5)} rad"
             )
             for column in range(self.joint_table.columnCount()):

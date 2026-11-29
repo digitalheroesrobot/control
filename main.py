@@ -1781,11 +1781,11 @@ class RobotControlPage(PlaceholderPage):
         answer = QMessageBox.warning(
             self,
             "EXISTING CONTROL STATION SERVICE DETECTED",
-            f"Cannot start {requested_mode} while another Control Station robot mode is active.\\n\\n"
-            "Only services started and tracked by this Control Station instance will be stopped.\\n"
-            "Other terminals, projects, and independently started ROS/RViz services will NOT be inspected or touched.\\n\\n"
-            "Detected:\\n• " + "\\n• ".join(details) +
-            "\\n\\nStop the listed Control Station services completely, then start the requested mode?",
+            f"Cannot start {requested_mode} while another Control Station robot mode is active.\n\n"
+            "Only services started and tracked by this Control Station instance will be stopped.\n"
+            "Other terminals, projects, and independently started ROS/RViz services will NOT be inspected or touched.\n\n"
+            "Detected:\n• " + "\n• ".join(details) +
+            "\n\nStop the listed Control Station services completely, then start the requested mode?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1844,8 +1844,8 @@ class RobotControlPage(PlaceholderPage):
         except Exception as exc:
             QMessageBox.critical(
                 self, "ROBOT SERVICE SHUTDOWN FAILED",
-                f"The Control Station-owned service could not be confirmed fully stopped.\\n\\n"
-                f"{exc}\\n\\nThe new launch has been blocked."
+                f"The Control Station-owned service could not be confirmed fully stopped.\n\n"
+                f"{exc}\n\nThe new launch has been blocked."
             )
             self.write_terminal(f"[{requested_mode}] START BLOCKED: {exc}", requested_mode)
             return False

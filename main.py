@@ -2476,20 +2476,14 @@ class ParametersPage(QWidget):
         self.status.setWordWrap(True)
         outer.addWidget(self.status)
 
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setMaximumBlockCount(1500)
-        self.log.setMinimumHeight(130)
-        self.log.setPlaceholderText("KP/KD backup, runtime readback and build messages...")
-        outer.addWidget(self.log, 1)
-
         self.refresh_backups()
         self._log("PARAMETERS PAGE READY. Simulation configuration is intentionally not provided.")
         self._log("Runtime readback confirms ROS parameter values, not a separate motor-firmware gain feedback.")
 
     def _log(self, message):
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        self.log.appendPlainText(f"[{timestamp}] {message}")
+        # Parameters operations are short one-shot commands, not persistent
+        # terminal sessions. Keep diagnostics in the application log only.
+        print(f"[PARAMETERS] {message}", flush=True)
 
     def _values(self):
         result = {}
@@ -2927,20 +2921,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(system)
         return panel
 
-    def create_console(self):
-        panel = HUDPanel("SYSTEM EVENT MONITOR")
-        self.console = QPlainTextEdit()
-        self.console.setReadOnly(True)
-        self.console.setMaximumHeight(105)
-        panel.add_widget(self.console)
-        self.write_log("OPENARMX CONTROL STATION INITIALIZED")
-        self.write_log("WAITING FOR HARDWARE CONNECTION")
-        return panel
-
     def write_log(self, message):
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        if hasattr(self, "console"):
-            self.console.appendPlainText(f"[{timestamp}] {message}")
+        print(f"[CONTROL STATION] {message}", flush=True)
 
     def create_status_bar(self):
         panel = QFrame()

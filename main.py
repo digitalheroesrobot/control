@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import shlex
 import time
 
 # Clear inherited ROS network overrides once at application startup so every
@@ -55,8 +56,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTabWidget,
     QPlainTextEdit,
-    QInputDialog,
-    QLineEdit,
     QMessageBox,
     QDoubleSpinBox,
     QComboBox,
@@ -245,6 +244,152 @@ class PlaceholderPage(QWidget):
 
 
 # ============================================================
+# EXTERNAL TERMINAL / PROCESS SESSION HELPERS
+# ============================================================
+
+TERMINAL_SESSION_DIR = (
+    Path.home() / ".cache" / "openarmx_control_station" / "terminal_sessions"
+)
+
+
+def create_terminal_runner(job_key, command, working_directory):
+    """
+    Create a small wrapper that runs the requested command in a dedicated
+    session/process group inside a visible GNOME Terminal window.
+
+    The PID file contains the real command process-group ID, not the
+    gnome-terminal client PID. Closing the terminal runs the EXIT cleanup
+    trap, which signals the entire command process group.
+    """
+    terminal = shutil.which("gnome-terminal")
+    if not terminal:
+        raise RuntimeError(
+            "gnome-terminal was not found. Install/enable GNOME Terminal "
+            "before launching external command windows."
+        )
+
+    TERMINAL_SESSION_DIR.mkdir(parents=True, exist_ok=True)
+    safe_key = re.sub(r"[^A-Za-z0-9_.-]", "_", str(job_key))
+    runner_path = TERMINAL_SESSION_DIR / f"{safe_key}.sh"
+    pid_path = TERMINAL_SESSION_DIR / f"{safe_key}.pid"
+    exit_path = TERMINAL_SESSION_DIR / f"{safe_key}.exit"
+
+    pid_path.unlink(missing_ok=True)
+    exit_path.unlink(missing_ok=True)
+
+    script = f"""#!/usr/bin/env bash
+set +e
+RUN_COMMAND={shlex.quote(str(command))}
+WORKING_DIRECTORY={shlex.quote(str(Path(working_directory).expanduser()))}
+PID_FILE={shlex.quote(str(pid_path))}
+EXIT_FILE={shlex.quote(str(exit_path))}
+child_pid=""
+
+cleanup() {{
+    if [[ -n "$child_pid" ]] && kill -0 -- "-$child_pid" 2>/dev/null; then
+        kill -INT -- "-$child_pid" 2>/dev/null || true
+        for _ in $(seq 1 50); do
+            kill -0 -- "-$child_pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        if kill -0 -- "-$child_pid" 2>/dev/null; then
+            kill -TERM -- "-$child_pid" 2>/dev/null || true
+            sleep 0.5
+        fi
+        if kill -0 -- "-$child_pid" 2>/dev/null; then
+            kill -KILL -- "-$child_pid" 2>/dev/null || true
+        fi
+        wait "$child_pid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE" "$PID_FILE.tmp"
+}}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+cd "$WORKING_DIRECTORY" || exit 120
+setsid bash -lc "$RUN_COMMAND" &
+child_pid=$!
+printf '%s\\n' "$child_pid" > "$PID_FILE.tmp"
+mv -f "$PID_FILE.tmp" "$PID_FILE"
+
+wait "$child_pid"
+command_status=$?
+child_pid=""
+printf '%s\\n' "$command_status" > "$EXIT_FILE"
+exit "$command_status"
+"""
+    runner_path.write_text(script, encoding="utf-8")
+    runner_path.chmod(0o700)
+    return runner_path, pid_path, exit_path
+
+
+def read_terminal_pid(pid_path):
+    try:
+        pid = int(Path(pid_path).read_text(encoding="utf-8").strip())
+        return pid if pid > 1 else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def terminal_process_group_exists(pgid):
+    if pgid is None or int(pgid) <= 1:
+        return False
+    try:
+        os.killpg(int(pgid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def stop_terminal_process_group(pgid, graceful_seconds=5.0):
+    if pgid is None or int(pgid) <= 1:
+        return True
+    try:
+        os.killpg(int(pgid), signal.SIGINT)
+    except ProcessLookupError:
+        return True
+    deadline = time.monotonic() + graceful_seconds
+    while time.monotonic() < deadline:
+        if not terminal_process_group_exists(pgid):
+            return True
+        time.sleep(0.05)
+    try:
+        os.killpg(int(pgid), signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if not terminal_process_group_exists(pgid):
+            return True
+        time.sleep(0.05)
+    try:
+        os.killpg(int(pgid), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return not terminal_process_group_exists(pgid)
+
+
+def start_terminal_popen(title, command, working_directory, job_key):
+    runner, pid_path, exit_path = create_terminal_runner(
+        job_key, command, working_directory
+    )
+    terminal = shutil.which("gnome-terminal")
+    process = subprocess.Popen(
+        [
+            terminal, "--wait", f"--title={title}",
+            "--", "bash", str(runner)
+        ],
+        cwd=str(Path(working_directory).expanduser()),
+        start_new_session=True,
+    )
+    return process, pid_path, exit_path
+
+
+# ============================================================
 # PAGE 01 - DEVICE CONNECTION
 # ============================================================
 
@@ -343,33 +488,6 @@ class DevicePage(QWidget):
         motor_button_row.addWidget(self.motor_manager_button, 1)
         main.addLayout(motor_button_row)
 
-        terminal_panel = HUDPanel("TERMINAL OUTPUT")
-        terminal_header = QHBoxLayout()
-        terminal_header.addStretch()
-        self.clear_terminal_button = QPushButton("CLEAR TERMINAL")
-        self.clear_terminal_button.setMinimumHeight(30)
-        self.clear_terminal_button.setStyleSheet(
-            f"color: {COLORS['orange']}; border: 1px solid {COLORS['orange']};"
-            "font-size: 11px; padding: 3px 12px;"
-        )
-        self.clear_terminal_button.clicked.connect(self.clear_terminal)
-        terminal_header.addWidget(self.clear_terminal_button)
-        terminal_panel.add_layout(terminal_header)
-
-        self.terminal = QPlainTextEdit()
-        self.terminal.setReadOnly(True)
-        self.terminal.setMinimumHeight(320)
-        self.terminal.setMaximumBlockCount(3000)
-        self.terminal.setPlaceholderText(
-            "USB detection, executed commands, command output and errors will appear here."
-        )
-        terminal_panel.add_widget(self.terminal)
-        main.addWidget(terminal_panel, 1)
-
-        self.write_terminal("DEVICE CONNECTION PAGE READY.")
-        self.write_terminal("LED: GREEN = both PEAK USB adapters detected; BLUE = CAN interface configured and UP.")
-        self.write_terminal("NOTE: BLUE confirms Linux CAN link state, not verified motor/bus communication.")
-
         # USB presence is polled continuously: green = both adapters detected.
         # Blue = Linux CAN interfaces configured as classic CAN at 1 Mbps and UP.
         self.refresh_timer = QTimer(self)
@@ -377,14 +495,11 @@ class DevicePage(QWidget):
         self.refresh_timer.start(2000)
         self.refresh_status()
 
-    def clear_terminal(self):
-        self.terminal.clear()
-
     def write_terminal(self, message):
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        line = f"[{timestamp}] {message}"
-        self.terminal.appendPlainText(line)
-        self.log_callback(message)
+        # Diagnostic messages go to the application process log; command output
+        # is shown in the dedicated external terminal window for that job.
+        self.log_callback(str(message))
+        print(f"[DEVICE CONNECTION] {message}", flush=True)
 
     def open_motor_calibration(self):
         script_path = Path(__file__).resolve().with_name("motor_calibration.py")

@@ -3167,33 +3167,73 @@ class MainWindow(QMainWindow):
 
     def _stop_ros2_cli_daemon(self):
         """
-        Stop the ROS 2 CLI daemon for this application's default domain.
-        The daemon is detached by ros2cli and is not part of a launch
-        process group, so it needs the supported ros2 daemon stop command.
+        Stop detached ROS 2 CLI daemon helpers for this user.
+
+        These ros2cli daemon processes are not children of a launch terminal,
+        so process-group shutdown cannot reach them. Match only the exact
+        ros2cli daemon command; do not kill ROS nodes or ros2 launch processes.
         """
-        env = os.environ.copy()
-        env.pop("ROS_DOMAIN_ID", None)
-        env.pop("ROS_LOCALHOST_ONLY", None)
-        command = (
-            "source /opt/ros/humble/setup.bash >/dev/null 2>&1 && "
-            "ros2 daemon stop"
-        )
         try:
             result = subprocess.run(
-                ["bash", "-lc", command],
-                cwd=str(Path.home() / "openarmx_ws"),
-                env=env,
+                ["ps", "-u", str(os.getuid()), "-o", "pid=,args="],
                 capture_output=True,
                 text=True,
-                timeout=8,
+                timeout=3,
                 check=False,
             )
-            self.write_log(
-                "ROS 2 CLI daemon stop requested for the default domain "
-                f"(exit={result.returncode})."
-            )
         except (OSError, subprocess.TimeoutExpired) as exc:
-            self.write_log(f"ROS 2 CLI daemon stop could not complete: {exc}")
+            self.write_log(f"Could not inspect ROS 2 CLI daemons: {exc}")
+            return
+
+        daemon_pids = []
+        for line in result.stdout.splitlines():
+            match = re.match(r"\\s*(\\d+)\\s+(.*)", line.strip())
+            if not match:
+                continue
+            pid = int(match.group(1))
+            args = match.group(2)
+            if (
+                "ros2cli.daemon.daemonize" in args
+                and "--name ros2-daemon" in args
+                and pid != os.getpid()
+            ):
+                try:
+                    current_cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+                except OSError:
+                    continue
+                if b"ros2cli.daemon.daemonize" in current_cmdline and b"--name" in current_cmdline:
+                    daemon_pids.append(pid)
+
+        for pid in daemon_pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            except PermissionError as exc:
+                self.write_log(f"Cannot stop ROS 2 CLI daemon PID {pid}: {exc}")
+
+        deadline = time.monotonic() + 2.0
+        remaining = set(daemon_pids)
+        while remaining and time.monotonic() < deadline:
+            for pid in tuple(remaining):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    remaining.discard(pid)
+            if remaining:
+                time.sleep(0.05)
+
+        for pid in remaining:
+            try:
+                current_cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
+                if b"ros2cli.daemon.daemonize" in current_cmdline:
+                    os.kill(pid, signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                pass
+
+        self.write_log(
+            f"ROS 2 CLI daemon shutdown requested for {len(daemon_pids)} daemon process(es)."
+        )
 
     def closeEvent(self, event):
         robot_jobs = (

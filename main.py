@@ -3261,11 +3261,16 @@ class RobotStatusPage(QWidget):
                 or stage in {"FINISHED", "COMPLETED", "COMPLETE"}
             )
             stop_hold_confirmed = "STOP_HOLD_CONFIRMED" in stage
-            terminal_stage = playback_finished or stop_hold_confirmed
+            error_stage = stage.startswith("ERROR")
+            terminal_stage = playback_finished or stop_hold_confirmed or error_stage
 
-            # A completed or deliberately stopped player intentionally stops
-            # publishing telemetry. Neither terminal state is a comms fault.
-            if age > 2.0 and not terminal_stage:
+            # A completed, deliberately stopped, or failed player intentionally
+            # stops publishing after its final snapshot. Preserve the failure
+            # state instead of replacing it with a misleading TELEMETRY STALE.
+            if error_stage:
+                self.telemetry_status.setText("PLAYBACK FAILED  /  DIAGNOSTICS SAVED")
+                self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
+            elif age > 2.0 and not terminal_stage:
                 self.telemetry_status.setText(f"TELEMETRY STALE  /  {age:.1f}s")
                 self.telemetry_status.setStyleSheet(f"color: {COLORS['red']};")
                 self._set_health_state("CRITICAL", [
@@ -3558,25 +3563,27 @@ class RobotStatusPage(QWidget):
                 ) if stamp else "TIME UNKNOWN"
                 fault = item.get("fault") or {}
                 blocks.append(
-                    f"========== FAULT {index} / {len(records)} ==========\\n"
-                    f"TIME: {when}\\n"
-                    f"STAGE: {item.get('stage', '--')}\\n"
-                    f"MODE: {'REAL EXECUTION' if item.get('execute_enabled') else 'DRY RUN'}\\n"
-                    f"CSV: {item.get('csv_path', '--')}\\n"
-                    f"ERROR: {item.get('last_error') or fault.get('message', '--')}\\n"
-                    f"FAULT TYPE: {fault.get('type', '--')}\\n"
-                    f"FAULT DETAILS: {json.dumps(fault, ensure_ascii=False, indent=2)}\\n"
-                    f"JOINT ACTUAL: {json.dumps(item.get('joint_actual_rad') or {}, ensure_ascii=False)}\\n"
-                    f"JOINT TARGET: {json.dumps(item.get('joint_target_rad') or {}, ensure_ascii=False)}\\n"
-                    f"JOINT ERROR: {json.dumps(item.get('joint_error_rad') or {}, ensure_ascii=False)}\\n"
-                    f"JOINT LIMIT STATE: {json.dumps(item.get('joint_limit_state') or {}, ensure_ascii=False)}\\n"
-                    f"TARGET TCP: {json.dumps(item.get('target_pose'), ensure_ascii=False)}\\n"
-                    f"ACTUAL TCP: {json.dumps(item.get('actual_pose'), ensure_ascii=False)}\\n"
-                    f"POSITION ERROR (m): {item.get('position_error_m')}\\n"
-                    f"ORIENTATION ERROR (rad): {item.get('orientation_error_rad')}\\n"
-                    f"PLAYER TRACEBACK: {record.get('exception_traceback', '--')}\\n"
+                    f"========== FAULT {index} / {len(records)} ==========\n"
+                    f"TIME: {when}\n"
+                    f"STAGE: {item.get('stage', '--')}\n"
+                    f"MODE: {'REAL EXECUTION' if item.get('execute_enabled') else 'DRY RUN'}\n"
+                    f"CSV: {item.get('csv_path', '--')}\n"
+                    f"ERROR: {item.get('last_error') or fault.get('message', '--')}\n"
+                    f"FAULT TYPE: {fault.get('type', '--')}\n"
+                    f"FAULT DETAILS: {json.dumps(fault, ensure_ascii=False, indent=2)}\n"
+                    f"JOINT ACTUAL: {json.dumps(item.get('joint_actual_rad') or {}, ensure_ascii=False)}\n"
+                    f"JOINT TARGET: {json.dumps(item.get('joint_target_rad') or {}, ensure_ascii=False)}\n"
+                    f"JOINT ERROR: {json.dumps(item.get('joint_error_rad') or {}, ensure_ascii=False)}\n"
+                    f"JOINT LIMIT STATE: {json.dumps(item.get('joint_limit_state') or {}, ensure_ascii=False)}\n"
+                    f"TARGET TCP: {json.dumps(item.get('target_pose'), ensure_ascii=False)}\n"
+                    f"ACTUAL TCP: {json.dumps(item.get('actual_pose'), ensure_ascii=False)}\n"
+                    f"POSITION ERROR (m): {item.get('position_error_m')}\n"
+                    f"ORIENTATION ERROR (rad): {item.get('orientation_error_rad')}\n"
+                    f"PLAYER TRACEBACK: {record.get('exception_traceback', '--')}\n"
+                    f"RECENT TELEMETRY SAMPLES: {len(record.get('recent_telemetry') or [])}\n"
+                    f"RECENT TELEMETRY DETAIL: {json.dumps(record.get('recent_telemetry') or [], ensure_ascii=False, indent=2)}\n"
                 )
-            viewer.setPlainText("\\n".join(blocks))
+            viewer.setPlainText("\n".join(blocks))
         layout.addWidget(viewer, 1)
         close_button = QPushButton("CLOSE")
         close_button.clicked.connect(dialog.accept)

@@ -2464,8 +2464,9 @@ class RobotStatusPage(QWidget):
             self.correction_table.setItem(row, 0, QTableWidgetItem(name))
             self.correction_table.setItem(row, 1, QTableWidgetItem("--"))
         correction_panel.add_widget(self.correction_table)
-        servo_result_label = QLabel("POST-SERVO TCP POSE / CHANGE")
+        servo_result_label = QLabel("POST-SERVO TCP POSE / CHANGE  |  VELOCITY COMMANDS SENT: 0")
         servo_result_label.setObjectName("Dim")
+        self.servo_result_label = servo_result_label
         correction_panel.add_widget(servo_result_label)
         self.servo_result_table = QTableWidget(7, 4)
         self.servo_result_table.setHorizontalHeaderLabels(
@@ -3198,6 +3199,9 @@ class RobotStatusPage(QWidget):
             for column in range(1, self.servo_result_table.columnCount()):
                 self._set_cell(self.servo_result_table, row, column, "--")
         self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
+        self.servo_result_label.setText(
+            "POST-SERVO TCP POSE / CHANGE  |  VELOCITY COMMANDS SENT: 0"
+        )
         self.detail_text.setPlainText(
             "NEW CSV SESSION\nPrevious live error display cleared. "
             "Persistent ERROR HISTORY is retained."
@@ -3605,6 +3609,12 @@ class RobotStatusPage(QWidget):
         servo_after = data.get("servo_after_pose")
         servo_delta = data.get("servo_pose_delta")
         servo_performed = bool(data.get("servo_correction_performed"))
+        servo_command_count = int(data.get("servo_command_count") or 0)
+        self.servo_result_label.setText(
+            "POST-SERVO TCP POSE / CHANGE  |  "
+            f"SERVO {'ACTIVE' if servo_performed else 'NOT EXECUTED'}  |  "
+            f"VELOCITY COMMANDS SENT: {servo_command_count}"
+        )
         for row, field in enumerate(self.POSE_FIELDS):
             before = servo_before[row] if servo_performed and isinstance(servo_before, list) and len(servo_before) == 7 else None
             after = servo_after[row] if servo_performed and isinstance(servo_after, list) and len(servo_after) == 7 else None

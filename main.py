@@ -3520,6 +3520,8 @@ class RobotStatusPage(QWidget):
                 status, severity = "PLAN OUTSIDE SAFE", "critical"
             elif actual is None:
                 status, severity = "NO FEEDBACK", "unknown"
+            elif feedback_fresh is not True:
+                status, severity = "STALE FEEDBACK", "unknown"
             elif planned is None:
                 status, severity = "NO PLAN", "unknown"
             else:
@@ -3533,6 +3535,7 @@ class RobotStatusPage(QWidget):
                 f"PHYSICAL range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\\n"
                 f"Plan: {self._fmt(planned, 5)} rad\\n"
                 f"Actual: {self._fmt(actual, 5)} rad\\n"
+                f"Feedback topic: /joint_states; age: {age_text}; freshness: {freshness_text}; publishers: {publisher_text}\\n"
                 f"Error (PLAN - ACTUAL): {self._fmt(error, 5)} rad"
             )
             for column in range(self.joint_table.columnCount()):

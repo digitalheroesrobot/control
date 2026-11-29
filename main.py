@@ -273,9 +273,11 @@ def create_terminal_runner(job_key, command, working_directory):
     runner_path = TERMINAL_SESSION_DIR / f"{safe_key}.sh"
     pid_path = TERMINAL_SESSION_DIR / f"{safe_key}.pid"
     exit_path = TERMINAL_SESSION_DIR / f"{safe_key}.exit"
+    wrapper_pid_path = TERMINAL_SESSION_DIR / f"{safe_key}.wrapper.pid"
 
     pid_path.unlink(missing_ok=True)
     exit_path.unlink(missing_ok=True)
+    wrapper_pid_path.unlink(missing_ok=True)
 
     script = f"""#!/usr/bin/env bash
 set +e
@@ -283,6 +285,7 @@ RUN_COMMAND={shlex.quote(str(command))}
 WORKING_DIRECTORY={shlex.quote(str(Path(working_directory).expanduser()))}
 PID_FILE={shlex.quote(str(pid_path))}
 EXIT_FILE={shlex.quote(str(exit_path))}
+WRAPPER_PID_FILE={shlex.quote(str(wrapper_pid_path))}
 child_pid=""
 
 cleanup() {{
@@ -301,12 +304,13 @@ cleanup() {{
         fi
         wait "$child_pid" 2>/dev/null || true
     fi
-    rm -f "$PID_FILE" "$PID_FILE.tmp"
+    rm -f "$PID_FILE" "$PID_FILE.tmp" "$WRAPPER_PID_FILE"
 }}
 
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+printf '%s\\n' "$" > "$WRAPPER_PID_FILE"
 
 cd "$WORKING_DIRECTORY" || exit 120
 setsid bash -lc "$RUN_COMMAND" &
@@ -331,6 +335,38 @@ def read_terminal_pid(pid_path):
         return pid if pid > 1 else None
     except (OSError, ValueError, TypeError):
         return None
+
+
+def read_terminal_wrapper_pid(pid_path):
+    if not pid_path:
+        return None
+    path = Path(pid_path)
+    wrapper_path = path.with_name(path.stem + ".wrapper.pid")
+    return read_terminal_pid(wrapper_path)
+
+
+def stop_terminal_wrapper(wrapper_pid, graceful_seconds=4.0):
+    """Ask the terminal wrapper to exit; its EXIT trap stops its child group."""
+    if wrapper_pid is None or int(wrapper_pid) <= 1:
+        return True
+    try:
+        os.kill(int(wrapper_pid), signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    deadline = time.monotonic() + graceful_seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(int(wrapper_pid), 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    # Last resort for a stuck wrapper. The caller should have signalled the
+    # command PGID first whenever it was available.
+    try:
+        os.kill(int(wrapper_pid), signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    return False
 
 
 def terminal_process_group_exists(pgid):
@@ -953,13 +989,16 @@ exit 0
     def shutdown_all(self):
         """Stop every child application/terminal launched from this page."""
         can_pid = read_terminal_pid(self.can_pid_file) if self.can_pid_file else None
+        can_wrapper = read_terminal_wrapper_pid(self.can_pid_file)
         if can_pid:
             stop_terminal_process_group(can_pid, graceful_seconds=2.0)
+        elif can_wrapper:
+            stop_terminal_wrapper(can_wrapper, graceful_seconds=3.0)
         if self.can_process is not None and self.can_process.state() != QProcess.ProcessState.NotRunning:
-            self.can_process.waitForFinished(3000)
+            self.can_process.waitForFinished(4000)
             if self.can_process.state() != QProcess.ProcessState.NotRunning:
                 self.can_process.terminate()
-                self.can_process.waitForFinished(1000)
+                self.can_process.waitForFinished(1500)
 
         for process, pid_file in (
             (self.motor_process, self.motor_pid_file),
@@ -968,14 +1007,17 @@ exit 0
             if process is None or process.poll() is not None:
                 continue
             pgid = read_terminal_pid(pid_file) if pid_file else None
+            wrapper_pid = read_terminal_wrapper_pid(pid_file)
             if pgid:
                 stop_terminal_process_group(pgid, graceful_seconds=3.0)
+            elif wrapper_pid:
+                stop_terminal_wrapper(wrapper_pid, graceful_seconds=3.0)
             try:
-                process.wait(timeout=4.0)
+                process.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 process.terminate()
                 try:
-                    process.wait(timeout=1.0)
+                    process.wait(timeout=1.5)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=1.0)
@@ -1350,6 +1392,19 @@ class RobotControlPage(PlaceholderPage):
         status_label.setText("STATUS: REQUESTING ROS 2 SHUTDOWN...")
 
         if not pgid:
+            wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(process_attribute))
+            if wrapper_pid:
+                self.write_terminal(
+                    f"Command PGID is not ready; asking terminal wrapper {wrapper_pid} to exit.", mode_name
+                )
+                try:
+                    os.kill(wrapper_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                QTimer.singleShot(
+                    500, lambda attr=process_attribute: self._wait_for_process_group_and_stop(attr, 0)
+                )
+                return
             self.write_terminal("Waiting for the external terminal to publish its process-group ID.", mode_name)
             QTimer.singleShot(
                 100, lambda attr=process_attribute: self._wait_for_process_group_and_stop(attr, 0)
@@ -1369,6 +1424,12 @@ class RobotControlPage(PlaceholderPage):
         if process is None or process.state() == QProcess.ProcessState.NotRunning:
             self._finalize_shutdown(process_attribute, None)
             return
+        wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(process_attribute))
+        if wrapper_pid:
+            try:
+                os.kill(wrapper_pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         if attempt < 50:
             QTimer.singleShot(
                 100, lambda attr=process_attribute, count=attempt + 1:
@@ -1580,17 +1641,27 @@ class RobotControlPage(PlaceholderPage):
             if pgid and (active or terminal_process_group_exists(pgid)):
                 _, mode_name = self._process_info(attr)
                 self._signal_process_group(pgid, signal.SIGINT, mode_name)
+            elif active:
+                wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(attr))
+                if wrapper_pid:
+                    try:
+                        os.kill(wrapper_pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
 
         def pending_jobs():
             pending = []
             for attr in attributes:
                 process = getattr(self, attr)
                 pgid = self._read_process_group(attr) or self._process_groups.get(attr)
+                wrapper_pid = read_terminal_wrapper_pid(self._pid_files.get(attr))
                 terminal_running = (
                     process is not None
                     and process.state() != QProcess.ProcessState.NotRunning
                 )
-                if terminal_running or terminal_process_group_exists(pgid):
+                if terminal_running or terminal_process_group_exists(pgid) or (
+                    wrapper_pid is not None
+                ):
                     pending.append((attr, pgid))
             return pending
 
@@ -2686,11 +2757,15 @@ class ParametersPage(QWidget):
                 continue
             pgid = control._read_process_group(attr) or control._process_groups.get(attr)
             if pgid is None or pgid <= 1:
-                raise RuntimeError(
-                    f"{label}: external terminal has not published its command process-group ID; "
-                    "cannot safely stop it. Close the terminal manually and retry the build."
-                )
-            control._signal_process_group(pgid, signal.SIGINT, label)
+                wrapper_pid = read_terminal_wrapper_pid(control._pid_files.get(attr))
+                if wrapper_pid is None:
+                    raise RuntimeError(
+                        f"{label}: external terminal has not published a process ID; "
+                        "cannot safely stop it. Close the terminal manually and retry the build."
+                    )
+                os.kill(wrapper_pid, signal.SIGTERM)
+            else:
+                control._signal_process_group(pgid, signal.SIGINT, label)
             if not process.waitForFinished(20000):
                 raise RuntimeError(
                     f"{label} did not exit within 20 seconds. Build cancelled; "
@@ -2703,11 +2778,15 @@ class ParametersPage(QWidget):
         if manager is not None and manager.poll() is None:
             manager_pgid = read_terminal_pid(device.motor_manager_pid_file) if device.motor_manager_pid_file else None
             if manager_pgid is None:
-                raise RuntimeError(
-                    "Motor Manager terminal has not published its command process-group ID. "
-                    "Build cancelled; close the Motor Manager terminal manually."
-                )
-            stop_terminal_process_group(manager_pgid, graceful_seconds=8.0)
+                manager_wrapper = read_terminal_wrapper_pid(device.motor_manager_pid_file)
+                if manager_wrapper is None:
+                    raise RuntimeError(
+                        "Motor Manager terminal has not published a process ID. "
+                        "Build cancelled; close the Motor Manager terminal manually."
+                    )
+                stop_terminal_wrapper(manager_wrapper, graceful_seconds=8.0)
+            else:
+                stop_terminal_process_group(manager_pgid, graceful_seconds=8.0)
             try:
                 manager.wait(timeout=5)
             except subprocess.TimeoutExpired:

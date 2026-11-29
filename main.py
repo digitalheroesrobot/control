@@ -853,16 +853,23 @@ exit 0
 """
 
         try:
+            pkexec = shutil.which("pkexec")
+            if not pkexec:
+                raise RuntimeError("pkexec is required for the graphical administrator authorization dialog.")
+            privileged_script = script.replace("sudo -v || exit 90", "true")
+            privileged_script = privileged_script.replace("sudo ip link", "ip link")
+            command = f"{shlex.quote(pkexec)} bash -lc {shlex.quote(privileged_script)}"
+
             self.connect_button.setEnabled(False)
             self.connect_button.setText("CAN SETUP RUNNING...")
-            self.connection_message.setText("CONFIGURING CAN0 AND CAN1 — SEE INTEGRATED TERMINAL")
+            self.connection_message.setText("WAITING FOR ADMINISTRATOR AUTHORIZATION")
             self.connection_message.setStyleSheet(f"color: {COLORS['orange']};")
             self.can_process = start_embedded_command(
-                self, script, Path.home(), self.terminal_output, "CAN INTERFACE SETUP"
+                self, command, Path.home(), self.terminal_output, "CAN INTERFACE SETUP"
             )
             self.can_process.finished.connect(self.on_can_process_finished)
             self.can_process.errorOccurred.connect(self.on_can_process_error)
-            self.can_process.start("setsid", ["bash", "-lc", script])
+            self.can_process.start("setsid", ["bash", "-lc", command])
         except Exception as exc:
             self.connect_button.setEnabled(True)
             self.connect_button.setText("CONNECT BOTH CAN INTERFACES")

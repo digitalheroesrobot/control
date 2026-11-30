@@ -64,6 +64,7 @@ class RobotControlPage(PlaceholderPage):
         )
         self._process_groups = {}
         self._pid_files = {}
+        self._pgid_registration_attempts = {}
         self._stopping = set()
         self._closing = False
         # The MainWindow connects this callback to the Robot Status tab.
@@ -283,11 +284,37 @@ class RobotControlPage(PlaceholderPage):
         return self._process_groups.get(process_attribute)
 
     def _record_process_group(self, process_attribute):
+        process = getattr(self, process_attribute, None)
+        if process is None or process.state() == QProcess.ProcessState.NotRunning:
+            self._pgid_registration_attempts.pop(process_attribute, None)
+            return
+
         pgid = self._read_process_group(process_attribute)
         if pgid:
+            self._pgid_registration_attempts.pop(process_attribute, None)
             _, mode_name = self._process_info(process_attribute)
             self.write_terminal(
-                f"Managed process group established and registered: {pgid}.", mode_name
+                f"Verified private process group registered: PID=PGID={pgid}.",
+                mode_name
+            )
+            return
+
+        # QProcess.started fires as soon as the Python bootstrap is exec'd,
+        # slightly before it can call os.setpgid(). Retry asynchronously rather
+        # than accepting the inherited parent PGID or leaving the group unknown.
+        attempts = self._pgid_registration_attempts.get(process_attribute, 0) + 1
+        self._pgid_registration_attempts[process_attribute] = attempts
+        if attempts <= 40 and process.state() != QProcess.ProcessState.NotRunning:
+            QTimer.singleShot(
+                50, lambda attr=process_attribute: self._record_process_group(attr)
+            )
+        else:
+            self._pgid_registration_attempts.pop(process_attribute, None)
+            _, mode_name = self._process_info(process_attribute)
+            self.write_terminal(
+                "ERROR: could not verify a private process group after 2 seconds; "
+                "automatic group signalling is disabled for this launch.",
+                mode_name
             )
 
     def _process_info(self, process_attribute):

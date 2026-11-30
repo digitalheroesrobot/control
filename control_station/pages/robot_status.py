@@ -1,4 +1,5 @@
 """Robot telemetry, joint limits, and fault-history page."""
+# ruff: noqa: F403, F405
 
 from ..common import *
 

@@ -178,7 +178,7 @@ class StartupGateDialog(QDialog):
         self._check_details = details
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if success else 0)
-        self.log.appendPlainText("\\n".join(details))
+        self.log.appendPlainText("\n".join(details))
 
     def _on_worker_finished(self):
         # The GUI proceeds only after the worker thread has fully exited.

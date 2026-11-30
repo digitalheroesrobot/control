@@ -1185,6 +1185,85 @@ class RobotStatusPage(QWidget):
             f"PUBLISHER NODE(S): {publisher_text}  |  MSG STAMP: {feedback_stamp or 'not supplied'}"
         )
         self.joint_feedback_source_label.setText(feedback_source_text)
+
+        sequence = data.get("telemetry_sequence")
+        sample_age = None
+        try:
+            sample_age = max(0.0, time.time() - float(data.get("timestamp")))
+        except (TypeError, ValueError):
+            pass
+        tf_stamp = data.get("actual_pose_tf_stamp")
+        joint_stamp = data.get("joint_state_source_stamp")
+        tf_joint_delta = None
+        if tf_stamp is not None and joint_stamp is not None:
+            try:
+                tf_joint_delta = float(tf_stamp) - float(joint_stamp)
+            except (TypeError, ValueError):
+                pass
+        tracking = data.get("joint_tracking_error_rad") or {}
+        goal_error = data.get("joint_goal_error_rad") or {}
+        finite_tracking = [
+            (name, abs(float(value)))
+            for name, value in tracking.items()
+            if value is not None
+        ]
+        finite_goal = [
+            (name, abs(float(value)))
+            for name, value in goal_error.items()
+            if value is not None
+        ]
+        worst_tracking = max(finite_tracking, key=lambda item: item[1]) if finite_tracking else None
+        worst_goal = max(finite_goal, key=lambda item: item[1]) if finite_goal else None
+        execution_elapsed = data.get("trajectory_execution_elapsed_sec")
+        execution_duration = data.get("trajectory_execution_duration_sec")
+        execution_text = (
+            f"{float(execution_elapsed):.3f} / {float(execution_duration):.3f} s"
+            if execution_elapsed is not None and execution_duration is not None
+            else "--"
+        )
+        analysis_lines = [
+            (
+                f"TELEMETRY SEQUENCE: {sequence if sequence is not None else '--'}  |  "
+                f"SAMPLE AGE: {sample_age:.3f} s"
+                if sample_age is not None
+                else "TELEMETRY SEQUENCE: --  |  SAMPLE AGE: --"
+            ),
+            (
+                f"JOINTSTATE STAMP AGE: {age_text}  |  "
+                f"TF/JOINTSTATE STAMP DELTA: {tf_joint_delta:.6f} s"
+                if tf_joint_delta is not None
+                else f"JOINTSTATE STAMP AGE: {age_text}  |  TF/JOINTSTATE STAMP DELTA: --"
+            ),
+            (
+                f"TCP SOURCE: {data.get('actual_pose_source', '--')}  |  "
+                f"TIME ALIGNED: {'YES' if data.get('actual_pose_time_aligned') else 'NO'}  |  "
+                f"TF AGE: {self._fmt(data.get('actual_pose_tf_age_sec'), 6)} s"
+            ),
+            (
+                f"TRAJECTORY DESIRED(t): "
+                f"{'ACTIVE' if data.get('trajectory_execution_active') else 'FINAL/IDLE'}"
+                f"  |  ELAPSED: {execution_text}"
+            ),
+            (
+                f"WORST JOINT TRACKING ERROR: "
+                f"{worst_tracking[0] if worst_tracking else '--'} = "
+                f"{self._fmt(worst_tracking[1], 6) if worst_tracking else '--'} rad"
+            ),
+            (
+                f"WORST JOINT GOAL ERROR: "
+                f"{worst_goal[0] if worst_goal else '--'} = "
+                f"{self._fmt(worst_goal[1], 6) if worst_goal else '--'} rad"
+            ),
+            (
+                f"JOINT VELOCITY FEEDBACK: "
+                f"{'AVAILABLE' if data.get('joint_feedback_velocity_available') else 'NOT AVAILABLE'}"
+                f"  |  EFFORT FEEDBACK: "
+                f"{'AVAILABLE' if data.get('joint_feedback_effort_available') else 'NOT AVAILABLE'}"
+            ),
+            "CONTROL SEPARATION: telemetry worker only; no MoveIt action, Servo command, or motion service is issued by this analysis path.",
+        ]
+        self.analysis_text.setPlainText("\n".join(analysis_lines))
+
         alarm_rows = set()
         self.joint_row_severity = {}
         self.joint_limit_excess = {}

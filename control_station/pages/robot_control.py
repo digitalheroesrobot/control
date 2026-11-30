@@ -1155,16 +1155,26 @@ class RobotControlPage(PlaceholderPage):
 
 class PlayerConfigDialog(QDialog):
     JOINT_NAMES = [f"openarmx_left_joint{i}" for i in range(1, 8)]
+    # UI metadata only. Actual values always come from the JSON file.
     SCALAR_FIELDS = [
-        ("joint_limit_margin", "Joint limit margin", 0.0, 0.2, 0.001, " rad", 6),
+        ("joint_limit_margin", "Joint limit margin", 0.0, 0.2, 0.001, " rad", 3),
         ("limit_replan_attempts", "Limit replan attempts", 1, 500, 1, "", 0),
-        ("position_tolerance", "Position tolerance", 0.00001, 0.5, 0.001, " m", 6),
-        ("orientation_tolerance", "Orientation tolerance", 0.00001, math.pi, 0.01, " rad", 6),
-        ("servo_rate", "Servo rate", 1.0, 500.0, 1.0, " Hz", 2),
-        ("servo_linear_gain", "Servo linear gain", 0.0, 10.0, 0.05, "", 4),
-        ("servo_angular_gain", "Servo angular gain", 0.0, 10.0, 0.05, "", 4),
-        ("max_linear_speed", "Maximum linear speed", 0.0001, 1.0, 0.001, " m/s", 6),
-        ("max_angular_speed", "Maximum angular speed", 0.0001, 10.0, 0.001, " rad/s", 6),
+        ("position_tolerance", "Position tolerance", 0.00001, 0.5, 0.001, " m", 3),
+        ("orientation_tolerance", "Orientation tolerance", 0.00001, math.pi, 0.01, " rad", 3),
+        ("servo_rate", "Servo rate", 1.0, 500.0, 1.0, " Hz", 3),
+        ("servo_linear_gain", "Servo linear gain", 0.0, 10.0, 0.05, "", 3),
+        ("servo_angular_gain", "Servo angular gain", 0.0, 10.0, 0.05, "", 3),
+        ("max_linear_speed", "Maximum linear speed", 0.0001, 1.0, 0.001, " m/s", 3),
+        ("max_angular_speed", "Maximum angular speed", 0.0001, 10.0, 0.001, " rad/s", 3),
+        ("cartesian_max_step", "Cartesian max step", 0.00001, 0.1, 0.0001, " m", 3),
+        ("cartesian_min_fraction", "Cartesian min fraction", 0.00001, 1.0, 0.001, "", 3),
+        ("max_csv_jump", "Maximum CSV jump", 0.00001, 10.0, 0.001, " m", 3),
+        ("max_correction_time", "Maximum correction time", 0.001, 120.0, 0.1, " s", 3),
+        ("max_linear_acceleration", "Maximum linear acceleration", 0.00001, 10.0, 0.001, " m/s²", 3),
+        ("max_angular_acceleration", "Maximum angular acceleration", 0.00001, 50.0, 0.01, " rad/s²", 3),
+        ("servo_log_period", "Servo log period", 0.001, 10.0, 0.01, " s", 3),
+        ("command_tf_cache_period", "Command TF cache period", 0.001, 10.0, 0.01, " s", 3),
+        ("max_feedback_age", "Maximum feedback age", 0.001, 10.0, 0.01, " s", 3),
     ]
 
     def __init__(self, config, config_path, parent=None):
@@ -1173,6 +1183,7 @@ class PlayerConfigDialog(QDialog):
         self.resize(760, 760)
         self.scalar_widgets = {}
         self.limit_widgets = {}
+        self.limit_detour_distances = [float(v) for v in config["limit_detour_distances"]]
 
         root = QVBoxLayout(self)
         path_label = QLabel(f"CONFIG FILE: {config_path}")
@@ -1196,6 +1207,13 @@ class PlayerConfigDialog(QDialog):
             self.scalar_widgets[key] = widget
             form.addRow(label, widget)
         root.addLayout(form)
+
+        detour_label = QLabel(
+            "Limit detour distances (m): " +
+            ", ".join(f"{v:.3f}" for v in self.limit_detour_distances)
+        )
+        detour_label.setObjectName("Dim")
+        root.addWidget(detour_label)
 
         limits_label = QLabel("LEFT ARM JOINT LIMITS  /  RADIANS")
         limits_label.setStyleSheet("font-weight:bold; color:#42D9FF; padding-top:8px;")
@@ -1236,6 +1254,8 @@ class PlayerConfigDialog(QDialog):
                 float(self.limit_widgets[(name, 1)].value()),
                 float(self.limit_widgets[(name, 2)].value()),
             ]
+        # Preserve the JSON list-valued detour setting when saving the dialog.
+        result["limit_detour_distances"] = list(self.limit_detour_distances)
         return result
 
 

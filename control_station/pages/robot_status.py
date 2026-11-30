@@ -707,9 +707,9 @@ class RobotStatusPage(QWidget):
             oe = data.get("orientation_error_rad")
             critical.append(
                 "TCP ERROR AT FAILURE: position="
-                f"{self._fmt(pe * 1000.0 if pe is not None else None, 2)} mm, "
+                f"{self._fmt(pe if pe is not None else None, 6)} m, "
                 "orientation="
-                f"{self._fmt(math.degrees(oe) if oe is not None else None, 3)} deg."
+                f"{self._fmt(oe if oe is not None else None, 6)} rad."
             )
             actual_joints = data.get("joint_actual_rad") or {}
             critical.append(
@@ -753,13 +753,13 @@ class RobotStatusPage(QWidget):
         pos_tol, ori_tol = config.get("position_tolerance"), config.get("orientation_tolerance")
         if pe is not None and pos_tol is not None and pe > float(pos_tol):
             warnings.append(
-                f"TCP position tracking error {pe * 1000.0:.2f} mm exceeds configured tolerance "
-                f"{float(pos_tol) * 1000.0:.2f} mm. Check servo tracking and target reachability."
+                f"TCP position tracking error {pe:.6f} m exceeds configured tolerance "
+                f"{float(pos_tol):.6f} m. Check servo tracking and target reachability."
             )
         if oe is not None and ori_tol is not None and oe > float(ori_tol):
             warnings.append(
-                f"TCP orientation error {math.degrees(oe):.2f}° exceeds configured tolerance "
-                f"{math.degrees(float(ori_tol)):.2f}°. Check orientation tracking."
+                f"TCP orientation error {oe:.6f} rad exceeds configured tolerance "
+                f"{float(ori_tol):.6f} rad. Check orientation tracking."
             )
 
         stage = str(data.get("stage") or "").strip()
@@ -1396,8 +1396,8 @@ class RobotStatusPage(QWidget):
         pe = data.get("position_error_m")
         oe = data.get("orientation_error_rad")
         self.tcp_error_summary.setText(
-            f"POSITION ERROR: {self._fmt(pe * 1000.0 if pe is not None else None, 0)} mm"
-            f"  |  ORIENTATION ERROR: {self._fmt(math.degrees(oe) if oe is not None else None, 1)} deg"
+            f"POSITION ERROR: {self._fmt(pe if pe is not None else None, 6)} m"
+            f"  |  ORIENTATION ERROR: {self._fmt(oe if oe is not None else None, 6)} rad"
         )
 
         current_linear = data.get("linear_correction_mps")

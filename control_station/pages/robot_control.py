@@ -1116,3 +1116,93 @@ class RobotControlPage(PlaceholderPage):
 
 
 # ============================================================
+# CSV SERVO PLAYER CONFIGURATION DIALOG
+# ============================================================
+
+class PlayerConfigDialog(QDialog):
+    JOINT_NAMES = [f"openarmx_left_joint{i}" for i in range(1, 8)]
+    SCALAR_FIELDS = [
+        ("joint_limit_margin", "Joint limit margin", 0.0, 0.2, 0.001, " rad", 6),
+        ("limit_replan_attempts", "Limit replan attempts", 1, 500, 1, "", 0),
+        ("position_tolerance", "Position tolerance", 0.00001, 0.5, 0.001, " m", 6),
+        ("orientation_tolerance", "Orientation tolerance", 0.00001, math.pi, 0.01, " rad", 6),
+        ("servo_rate", "Servo rate", 1.0, 500.0, 1.0, " Hz", 2),
+        ("servo_linear_gain", "Servo linear gain", 0.0, 10.0, 0.05, "", 4),
+        ("servo_angular_gain", "Servo angular gain", 0.0, 10.0, 0.05, "", 4),
+        ("max_linear_speed", "Maximum linear speed", 0.0001, 1.0, 0.001, " m/s", 6),
+        ("max_angular_speed", "Maximum angular speed", 0.0001, 10.0, 0.001, " rad/s", 6),
+    ]
+
+    def __init__(self, config, config_path, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("OPENARMX CSV SERVO PLAYER CONFIGURATION")
+        self.resize(760, 760)
+        self.scalar_widgets = {}
+        self.limit_widgets = {}
+
+        root = QVBoxLayout(self)
+        path_label = QLabel(f"CONFIG FILE: {config_path}")
+        path_label.setWordWrap(True)
+        root.addWidget(path_label)
+
+        form = QFormLayout()
+        for key, label, minimum, maximum, step, suffix, decimals in self.SCALAR_FIELDS:
+            if key == "limit_replan_attempts":
+                widget = QSpinBox()
+                widget.setRange(int(minimum), int(maximum))
+                widget.setSingleStep(int(step))
+            else:
+                widget = QDoubleSpinBox()
+                widget.setDecimals(decimals)
+                widget.setRange(float(minimum), float(maximum))
+                widget.setSingleStep(float(step))
+                widget.setSuffix(suffix)
+                widget.setKeyboardTracking(False)
+            widget.setValue(config[key])
+            self.scalar_widgets[key] = widget
+            form.addRow(label, widget)
+        root.addLayout(form)
+
+        limits_label = QLabel("LEFT ARM JOINT LIMITS  /  RADIANS")
+        limits_label.setStyleSheet("font-weight:bold; color:#42D9FF; padding-top:8px;")
+        root.addWidget(limits_label)
+        self.limit_table = QTableWidget(7, 3)
+        self.limit_table.setHorizontalHeaderLabels(["JOINT", "PHYSICAL LOWER", "PHYSICAL UPPER"])
+        self.limit_table.verticalHeader().setVisible(False)
+        self.limit_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.limit_table.setMinimumHeight(250)
+        for row, name in enumerate(self.JOINT_NAMES):
+            self.limit_table.setItem(row, 0, QTableWidgetItem(name))
+            low, high = config["joint_limits"][name]
+            for col, value in ((1, low), (2, high)):
+                spin = QDoubleSpinBox()
+                spin.setDecimals(5)
+                spin.setRange(-10.0, 10.0)
+                spin.setSingleStep(0.01)
+                spin.setKeyboardTracking(False)
+                spin.setValue(float(value))
+                self.limit_table.setCellWidget(row, col, spin)
+                self.limit_widgets[(name, col)] = spin
+        root.addWidget(self.limit_table, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def get_config(self):
+        result = {}
+        for key, widget in self.scalar_widgets.items():
+            result[key] = int(widget.value()) if key == "limit_replan_attempts" else float(widget.value())
+        result["joint_limits"] = {}
+        for name in self.JOINT_NAMES:
+            result["joint_limits"][name] = [
+                float(self.limit_widgets[(name, 1)].value()),
+                float(self.limit_widgets[(name, 2)].value()),
+            ]
+        return result
+
+
+# ============================================================

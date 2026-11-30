@@ -60,6 +60,8 @@ def _alive(pid):
         return False
     except PermissionError:
         return True
+    except OSError:
+        return False
 
 
 def stop_process_category(category, graceful_seconds=3.0):

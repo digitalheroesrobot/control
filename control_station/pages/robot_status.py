@@ -621,6 +621,11 @@ class RobotStatusPage(QWidget):
         try:
             self._update_config_display(self._read_player_config())
         except Exception as exc:
+            self.config_sidebar.setToolTip(f"Configuration display error: {exc}")
+            for label, _digits in self.config_metric_labels.values():
+                label.setText("--")
+            for label in self.config_joint_limit_labels.values():
+                label.setText("--")
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(100)

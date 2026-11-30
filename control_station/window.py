@@ -23,6 +23,11 @@ from .pages.device import DevicePage
 from .pages.parameters import ParametersPage
 from .pages.robot_control import RobotControlPage
 from .pages.robot_status import RobotStatusPage
+from .shutdown import (
+    stop_process_category,
+    stop_ros2_daemon,
+    verify_ros_rviz_stopped,
+)
 
 # MAIN WINDOW
 # ============================================================
@@ -186,75 +191,107 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
-        # Keep the GUI visible while application-managed processes stop.
         progress = QProgressDialog(
-            "Preparing safe shutdown...", "Please wait", 0, 5, self
+            "Preparing safe shutdown...", None, 0, 8, self
         )
         progress.setWindowTitle("OPENARMX CONTROL STATION SHUTDOWN")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
         progress.setCancelButton(None)
         progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.setMinimumWidth(560)
         progress.setValue(0)
         progress.show()
         QApplication.processEvents()
 
+        history = []
+
         def shutdown_step(value, message):
-            progress.setLabelText(message)
+            history.append(message)
+            progress.setLabelText("\n".join(history))
             progress.setValue(value)
             QApplication.processEvents()
+            self.write_log(message)
 
         try:
-            shutdown_step(1, "1/5  Stopping CSV player, MoveIt, Servo and simulation...")
+            shutdown_step(1, "[1/8] Stopping CSV player, MoveIt, Servo and simulation...")
             if hasattr(self, "robot_control_page"):
                 self.robot_control_page.shutdown_all(graceful_timeout=15.0)
-
-            shutdown_step(2, "2/5  Stopping CAN setup, motor manager and calibration...")
+            shutdown_step(2, "[2/8] Stopping CAN setup, motor manager and calibration...")
             if hasattr(self, "device_page"):
                 self.device_page.shutdown_all()
-
-            shutdown_step(3, "3/5  Stopping ROS telemetry subscriber...")
+            shutdown_step(3, "[3/8] Stopping ROS telemetry subscriber...")
             if hasattr(self, "robot_status_page"):
                 self.robot_status_page.shutdown()
-
-            shutdown_step(4, "4/5  Stopping parameter/build processes...")
+            shutdown_step(4, "[4/8] Stopping parameter and build processes...")
             if hasattr(self, "parameters_page"):
                 self.parameters_page.shutdown_all()
 
-            shutdown_step(5, "5/5  Stopping ROS 2 CLI daemon...")
-            ros2_cli = shutil.which("ros2")
-            if ros2_cli:
-                try:
-                    result = subprocess.run(
-                        [ros2_cli, "daemon", "stop"],
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        timeout=8,
-                        check=False,
-                    )
-                    self.write_log(
-                        "ROS 2 CLI daemon stopped."
-                        if result.returncode == 0
-                        else f"ROS 2 CLI daemon stop returned {result.returncode}: {result.stdout.strip()}"
-                    )
-                except (OSError, subprocess.TimeoutExpired) as exc:
-                    self.write_log(f"ROS 2 CLI daemon stop warning: {exc}")
+            shutdown_step(5, "[5/8] Stopping RViz...")
+            rviz_ok, rviz_targets, rviz_remaining = stop_process_category("rviz")
+            if rviz_ok:
+                rviz_text = (
+                    f"RViz: STOPPED ({len(rviz_targets)} process(es))."
+                    if rviz_targets else "RViz: NOT RUNNING — no RViz process found."
+                )
+            else:
+                rviz_text = "RViz: STOP FAILED — " + ", ".join(
+                    f'{p["name"]} (PID {p["pid"]})' for p in rviz_remaining
+                )
+            shutdown_step(6, rviz_text)
 
-            progress.setLabelText("Shutdown complete. Closing Control Station...")
-            progress.setValue(5)
+            shutdown_step(7, "[6/8] Stopping ROS 2 nodes and services...")
+            ros_ok, ros_targets, ros_remaining = stop_process_category("ros")
+            if ros_ok:
+                ros_text = (
+                    f"ROS 2 nodes/services: STOPPED ({len(ros_targets)} process(es))."
+                    if ros_targets else "ROS 2 nodes/services: NOT RUNNING — no ROS process found."
+                )
+            else:
+                ros_text = "ROS 2 shutdown incomplete — " + ", ".join(
+                    f'{p["name"]} (PID {p["pid"]})' for p in ros_remaining
+                )
+            shutdown_step(8, ros_text)
+
+            daemon_ok, daemon_text = stop_ros2_daemon()
+            history.append(daemon_text)
+            progress.setLabelText("\n".join(history))
             QApplication.processEvents()
+            self.write_log(daemon_text)
+
+            verified, remaining = verify_ros_rviz_stopped()
+            if not (rviz_ok and ros_ok and daemon_ok and verified):
+                detail = "\n".join(remaining) if remaining else daemon_text
+                progress.close()
+                QMessageBox.critical(
+                    self,
+                    "SHUTDOWN INCOMPLETE",
+                    "Some ROS 2/RViz processes could not be confirmed stopped. "
+                    "The Control Station will remain open.\n\n" + detail,
+                )
+                event.ignore()
+                return
+
+            history.append("FINAL CHECK: PASS — no ROS 2 or RViz processes remain.")
+            history.append("All ROS/RViz services are stopped. Control Station is closing.")
+            progress.setLabelText("\n".join(history))
+            progress.setValue(8)
+            QApplication.processEvents()
+            self.write_log("FINAL CHECK: PASS — ROS 2 and RViz are stopped.")
+
         except Exception as exc:
             progress.close()
             QMessageBox.critical(
-                self, "SHUTDOWN INCOMPLETE",
-                "A shutdown step failed. The Control Station will remain open so you can inspect the issue.\n\n"
-                f"{exc}"
+                self,
+                "SHUTDOWN INCOMPLETE",
+                "A shutdown step failed. The Control Station will remain open "
+                "so you can inspect the issue.\n\n" + str(exc),
             )
             event.ignore()
             return
 
         progress.close()
         event.accept()
-
 
 # ============================================================

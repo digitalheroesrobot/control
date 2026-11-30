@@ -1420,9 +1420,9 @@ class RobotStatusPage(QWidget):
                     if isinstance(position_errors, list) and len(position_errors) == 3
                     else (av - tv if tv is not None and av is not None else None)
                 )
-                err_text = self._fmt(error * 1 if error is not None else None, 0)
+                err_text = self._fmt(error if error is not None else None, 6)
                 if error is not None:
-                    err_text += " mm"
+                    err_text += " m"
                     if abs(error) > position_tolerance:
                         position_alarm_candidates.append((abs(error), row))
             else:
@@ -1432,8 +1432,8 @@ class RobotStatusPage(QWidget):
                     else None
                 )
                 err_text = self._fmt(qerror, 1)
-            self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 3))
-            self._set_cell(self.tcp_table, row, 2, self._fmt(av, 3))
+            self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 6))
+            self._set_cell(self.tcp_table, row, 2, self._fmt(av, 6))
             self._set_cell(self.tcp_table, row, 3, err_text)
 
         # Position tolerance is checked per axis; blink only the worst XYZ component.

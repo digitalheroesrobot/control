@@ -1,6 +1,6 @@
 """Main application window and page composition."""
 
-from ..common import (
+from .common import (
     shutil,
     subprocess,
     datetime,

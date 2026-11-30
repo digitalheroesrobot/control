@@ -671,37 +671,43 @@ class RobotStatusPage(QWidget):
             self.config_button.setToolTip(
                 "" if same_path else "Player is loading a different config file. Editing is disabled to avoid changing the wrong file."
             )
-        else:
+        elif not runtime:
             self.config_button.setEnabled(True)
-        path_text = f"GUI CONFIG: {self.config_path}"
-        if self.player_reported_config_path:
-            path_text += f"\nLAST PLAYER REPORTED: {self.player_reported_config_path}"
-        self.config_path_label.setText(path_text)
+
         if not isinstance(config, dict):
             if runtime:
-                self.player_config_summary.setText("PLAYER RUNTIME CONFIG: NOT PROVIDED BY TELEMETRY")
+                self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
+                self.config_source_label.setStyleSheet(f"color: {COLORS['yellow']};")
             return
+
+        missing = [key for key in self.config_metric_labels if key not in config]
+        if missing:
+            self.config_source_label.setText("SOURCE: CONFIG INCOMPLETE  /  " + ", ".join(missing))
+            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
+            return
+
         try:
-            summary = (
-                f"MARGIN {float(config['joint_limit_margin']):.4f} rad  |  "
-                f"REPLAN {int(config['limit_replan_attempts'])}  |  "
-                f"POSITION TOL {float(config['position_tolerance']):.3f} m  |  "
-                f"ORIENTATION TOL {float(config['orientation_tolerance']):.3f} rad\n"
-                f"SERVO {float(config['servo_rate']):.1f} Hz  |  "
-                f"LINEAR GAIN {float(config['servo_linear_gain']):.3f}  |  "
-                f"ANGULAR GAIN {float(config['servo_angular_gain']):.3f}  |  "
-                f"MAX LINEAR {float(config['max_linear_speed']):.3f} m/s  |  "
-                f"MAX ANGULAR {float(config['max_angular_speed']):.3f} rad/s"
-            )
+            for key, (label, digits) in self.config_metric_labels.items():
+                value = config[key]
+                label.setText(str(int(value)) if key == "limit_replan_attempts" else f"{float(value):.{digits}f}")
+
+            limits = config.get("joint_limits") or {}
+            for joint_name, label in self.config_joint_limit_labels.items():
+                bounds = limits.get(joint_name)
+                if isinstance(bounds, (list, tuple)) and len(bounds) == 2:
+                    label.setText(f"{float(bounds[0]):.3f}   —   {float(bounds[1]):.3f}")
+                else:
+                    label.setText("--  TO  --")
+
             if runtime:
-                self.player_config_summary.setText("PLAYER RUNTIME: " + summary)
+                self.config_source_label.setText("● LIVE PLAYER CONFIGURATION")
+                self.config_source_label.setStyleSheet(f"color: {COLORS['green']}; font-weight: bold;")
             else:
-                self.config_summary.setText("CONFIG FILE: " + summary)
-        except (KeyError, TypeError, ValueError):
-            if runtime:
-                self.player_config_summary.setText("PLAYER RUNTIME CONFIGURATION TELEMETRY IS INCOMPLETE")
-            else:
-                self.config_summary.setText("CONFIG FILE IS INCOMPLETE")
+                self.config_source_label.setText("○ LOCAL JSON  /  PLAYER REPORT PENDING")
+                self.config_source_label.setStyleSheet(f"color: {COLORS['cyan']};")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            self.config_source_label.setText("SOURCE: INVALID CONFIGURATION DATA")
+            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
 
     def _toggle_config_sidebar(self, expanded):
         self.config_sidebar.setVisible(bool(expanded))
@@ -1318,7 +1324,12 @@ class RobotStatusPage(QWidget):
         self.progress_bar.setValue(0)
         self.progress_label.setText("0 / 0 WAYPOINTS")
         self.current_point_label.setText("GROUP --  /  WAYPOINT --  /  CSV LINE --  /  INDEX --")
-        self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR THIS RUN")
+        self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
+        self.config_source_label.setStyleSheet(f"color: {COLORS['yellow']};")
+        for label, _digits in self.config_metric_labels.values():
+            label.setText("--")
+        for label in self.config_joint_limit_labels.values():
+            label.setText("--  TO  --")
         self._set_health_state("UNKNOWN", [
             "A new CSV player session has started.",
             "Waiting for fresh telemetry from this execution."
@@ -1458,7 +1469,7 @@ class RobotStatusPage(QWidget):
                     break
             self.telemetry_status.setText("PLAYER RUNNING  /  WAITING FOR FIRST TELEMETRY")
             self.stage_label.setText("STAGE: --")
-            self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
+            self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
         self.player_was_running = running
         echo_running = (
             self.telemetry_process is not None

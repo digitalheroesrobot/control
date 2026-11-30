@@ -62,6 +62,39 @@ class StartupCheckWorker(QThread):
             self.completed.emit(False, history)
 
 
+class StartupCleanupWorker(QThread):
+    """Retry full ROS 2/RViz cleanup without blocking or closing the GUI."""
+
+    progress = Signal(str)
+    completed = Signal(bool, list)
+
+    def run(self):
+        history = []
+        try:
+            self.progress.emit("[CANCEL ACTION] STOPPING ALL DETECTED ROS 2 / RViz PROCESSES")
+            cleanup_ok, cleanup_details = cleanup_all_ros_rviz_processes()
+            history.extend(cleanup_details)
+
+            self.progress.emit("[CANCEL ACTION] STOPPING ROS 2 CLI DAEMON")
+            daemon_ok, daemon_message = stop_ros2_daemon()
+            history.append(daemon_message)
+
+            self.progress.emit("[CANCEL ACTION] VERIFYING THAT ROS 2 / RViz ARE STOPPED")
+            verified, remaining = verify_ros_rviz_stopped()
+            history.extend(remaining)
+
+            success = cleanup_ok and daemon_ok and verified
+            history.append(
+                "CANCEL RESULT       : ALL ROS 2 / RViz PROCESSES STOPPED"
+                if success else
+                "CANCEL RESULT       : CLEANUP INCOMPLETE — SEE REMAINING PROCESS DETAILS"
+            )
+            self.completed.emit(success, history)
+        except Exception as exc:
+            history.append(f"CANCEL CLEANUP ERROR: {type(exc).__name__}: {exc}")
+            self.completed.emit(False, history)
+
+
 class StartupGateDialog(QDialog):
     """HUD gate: proceed automatically when clean, otherwise require a choice."""
 
@@ -154,9 +187,9 @@ class StartupGateDialog(QDialog):
         self.continue_button.hide()
         footer.addWidget(self.continue_button)
 
-        self.cancel_button = QPushButton("CANCEL STARTUP")
+        self.cancel_button = QPushButton("STOP ROS / RViz SERVICES")
         self.cancel_button.setObjectName("Cancel")
-        self.cancel_button.clicked.connect(self.reject)
+        self.cancel_button.clicked.connect(self._stop_services_and_continue)
         self.cancel_button.hide()
         footer.addWidget(self.cancel_button)
         root.addLayout(footer)
@@ -172,6 +205,46 @@ class StartupGateDialog(QDialog):
     def _on_progress(self, message):
         self.state_label.setText(message)
         self.log.appendPlainText(message)
+
+    def _stop_services_and_continue(self):
+        """Stop stale ROS/RViz services; keep this application alive."""
+        if hasattr(self, "cleanup_worker") and self.cleanup_worker.isRunning():
+            return
+
+        self.cancel_button.setEnabled(False)
+        self.continue_button.setEnabled(False)
+        self.state_label.setText("STOPPING ROS 2 / RViz SERVICES — CONTROL STATION WILL REMAIN OPEN")
+        self.status_hint.setText("CLEANUP RUNNING — PLEASE WAIT")
+        self.progress_bar.setRange(0, 0)
+        self.log.appendPlainText(
+            "\\n[USER COMMAND] STOP ROS 2 / RViz SERVICES; DO NOT EXIT CONTROL STATION"
+        )
+
+        self.cleanup_worker = StartupCleanupWorker(self)
+        self.cleanup_worker.progress.connect(self._on_progress)
+        self.cleanup_worker.completed.connect(self._on_cleanup_completed)
+        self.cleanup_worker.start()
+
+    def _on_cleanup_completed(self, success, details):
+        self.log.appendPlainText("\\n".join(details))
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100 if success else 0)
+
+        if success:
+            self.state_label.setText("ALL ROS 2 / RViz SERVICES STOPPED")
+            self.status_hint.setText("CLEANUP VERIFIED — OPENING CONTROL STATION")
+            self.log.appendPlainText(
+                "CONTROL STATION PROCESS: KEPT RUNNING"
+            )
+            # Accept the startup gate so app.py creates MainWindow; this does
+            # not terminate the Control Station process.
+            QTimer.singleShot(500, self.accept)
+            return
+
+        self.state_label.setText("SOME ROS 2 / RViz PROCESSES COULD NOT BE STOPPED")
+        self.status_hint.setText("CONTROL STATION IS STILL RUNNING — REVIEW DETAILS")
+        self.cancel_button.setEnabled(True)
+        self.continue_button.setEnabled(True)
 
     def _on_completed(self, success, details):
         self._check_success = success

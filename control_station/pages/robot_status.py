@@ -13,6 +13,8 @@ from ..common import (
     datetime,
     Path,
     QScrollArea,
+    QSplitter,
+    QToolButton,
     Qt,
     QTimer,
     QProcess,
@@ -91,6 +93,9 @@ class RobotStatusPage(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -99,11 +104,61 @@ class RobotStatusPage(QWidget):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(10)
         scroll.setWidget(content)
-        outer.addWidget(scroll)
+        splitter.addWidget(scroll)
 
+        self.config_sidebar = QWidget()
+        self.config_sidebar.setMinimumWidth(260)
+        self.config_sidebar.setMaximumWidth(390)
+        sidebar_layout = QVBoxLayout(self.config_sidebar)
+        sidebar_layout.setContentsMargins(8, 12, 8, 12)
+        sidebar_layout.setSpacing(10)
+        config_panel = HUDPanel("CSV SERVO PLAYER CONFIGURATION")
+        self.config_path_label = QLabel(f"CONFIG FILE: {self.config_path}")
+        self.config_path_label.setObjectName("Dim")
+        self.config_path_label.setWordWrap(True)
+        config_panel.add_widget(self.config_path_label)
+        self.config_summary = QLabel("CONFIGURATION: WAITING FOR PLAYER TELEMETRY")
+        self.config_summary.setWordWrap(True)
+        self.config_summary.setObjectName("Value")
+        config_panel.add_widget(self.config_summary)
+        self.player_config_summary = QLabel("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
+        self.player_config_summary.setWordWrap(True)
+        self.player_config_summary.setObjectName("Dim")
+        config_panel.add_widget(self.player_config_summary)
+        sidebar_layout.addWidget(config_panel)
+        sidebar_layout.addStretch(1)
+        splitter.addWidget(self.config_sidebar)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setSizes([1000, 320])
+        outer.addWidget(splitter)
+
+        heading_row = QHBoxLayout()
         heading = QLabel("ROBOT STATUS  /  CSV SERVO LIVE MONITOR")
         heading.setObjectName("Section")
-        layout.addWidget(heading)
+        heading_row.addWidget(heading, 1)
+        self.config_sidebar_toggle = QToolButton()
+        self.config_sidebar_toggle.setText("CSV CONFIG  ◀")
+        self.config_sidebar_toggle.setCheckable(True)
+        self.config_sidebar_toggle.setChecked(True)
+        self.config_sidebar_toggle.setToolTip("Expand or fold the CSV Servo Player configuration sidebar.")
+        self.config_sidebar_toggle.clicked.connect(self._toggle_config_sidebar)
+        heading_row.addWidget(self.config_sidebar_toggle)
+        self.config_button = QPushButton("EDIT PLAYER CONFIG")
+        self.config_button.setMinimumHeight(34)
+        self.config_button.clicked.connect(self.edit_player_config)
+        self.config_button.setToolTip("Edit the JSON configuration file.")
+        heading_row.addWidget(self.config_button)
+        layout.addLayout(heading_row)
+
+        telemetry_row = QHBoxLayout()
+        self.telemetry_status = QLabel("PLAYER TELEMETRY: WAITING")
+        self.telemetry_status.setObjectName("Value")
+        telemetry_row.addWidget(self.telemetry_status, 1)
+        self.stage_label = QLabel("STAGE: --")
+        self.stage_label.setObjectName("Dim")
+        telemetry_row.addWidget(self.stage_label)
+        layout.addLayout(telemetry_row)
 
         progress_panel = HUDPanel("CSV PLAYBACK PROGRESS")
         progress_row = QHBoxLayout()
@@ -203,32 +258,7 @@ class RobotStatusPage(QWidget):
             "Robot telemetry has not arrived yet. Start the CSV player to enable live diagnostics."
         ])
 
-        top = QHBoxLayout()
-        self.telemetry_status = QLabel("PLAYER TELEMETRY: WAITING")
-        self.telemetry_status.setObjectName("Value")
-        top.addWidget(self.telemetry_status, 1)
-        self.stage_label = QLabel("STAGE: --")
-        self.stage_label.setObjectName("Dim")
-        top.addWidget(self.stage_label)
-        self.config_button = QPushButton("EDIT PLAYER CONFIG")
-        self.config_button.clicked.connect(self.edit_player_config)
-        top.addWidget(self.config_button)
-        layout.addLayout(top)
 
-        config_panel = HUDPanel("CSV SERVO PLAYER CONFIGURATION")
-        self.config_path_label = QLabel(f"CONFIG FILE: {self.config_path}")
-        self.config_path_label.setObjectName("Dim")
-        self.config_path_label.setWordWrap(True)
-        config_panel.add_widget(self.config_path_label)
-        self.config_summary = QLabel("CONFIGURATION: WAITING FOR PLAYER TELEMETRY")
-        self.config_summary.setWordWrap(True)
-        self.config_summary.setObjectName("Value")
-        config_panel.add_widget(self.config_summary)
-        self.player_config_summary = QLabel("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
-        self.player_config_summary.setWordWrap(True)
-        self.player_config_summary.setObjectName("Dim")
-        config_panel.add_widget(self.player_config_summary)
-        layout.addWidget(config_panel)
 
         live_grid = QGridLayout()
         live_grid.setSpacing(10)
@@ -625,6 +655,12 @@ class RobotStatusPage(QWidget):
                 self.player_config_summary.setText("PLAYER RUNTIME CONFIGURATION TELEMETRY IS INCOMPLETE")
             else:
                 self.config_summary.setText("CONFIG FILE IS INCOMPLETE")
+
+    def _toggle_config_sidebar(self, expanded):
+        self.config_sidebar.setVisible(bool(expanded))
+        self.config_sidebar_toggle.setText(
+            "CSV CONFIG  ◀" if expanded else "CSV CONFIG  ▶"
+        )
 
     def edit_player_config(self):
         player = self.robot_control_page.csv_process if self.robot_control_page else None

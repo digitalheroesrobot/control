@@ -105,6 +105,59 @@ class RobotStatusPage(QWidget):
         heading.setObjectName("Section")
         layout.addWidget(heading)
 
+        progress_panel = HUDPanel("CSV PLAYBACK PROGRESS")
+        progress_row = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("%p%")
+        progress_row.addWidget(self.progress_bar, 1)
+        self.progress_label = QLabel("0 / 0 WAYPOINTS")
+        self.progress_label.setMinimumWidth(150)
+        progress_row.addWidget(self.progress_label)
+        progress_panel.add_layout(progress_row)
+        self.current_point_label = QLabel("GROUP --  /  WAYPOINT --  /  CSV LINE --")
+        self.current_point_label.setObjectName("Dim")
+        progress_panel.add_widget(self.current_point_label)
+        layout.addWidget(progress_panel)
+
+        phase_panel = HUDPanel("WAYPOINT EXECUTION PHASES  |  PLAN AND ROBOT MOTION ARE SEPARATE")
+        phase_row = QHBoxLayout()
+        self.plan_phase_card = QFrame()
+        self.plan_phase_card.setObjectName("SubPanel")
+        plan_layout = QVBoxLayout(self.plan_phase_card)
+        self.plan_phase_title = QLabel("1  PLAN / MOTION PLANNING")
+        self.plan_phase_title.setObjectName("Section")
+        self.plan_phase_state = QLabel("WAITING FOR WAYPOINT")
+        self.plan_phase_state.setObjectName("HealthUnknown")
+        self.plan_phase_state.setWordWrap(True)
+        plan_layout.addWidget(self.plan_phase_title)
+        plan_layout.addWidget(self.plan_phase_state)
+        self.robot_phase_card = QFrame()
+        self.robot_phase_card.setObjectName("SubPanel")
+        robot_layout = QVBoxLayout(self.robot_phase_card)
+        self.robot_phase_title = QLabel("2  REAL ROBOT / SERVO EXECUTION")
+        self.robot_phase_title.setObjectName("Section")
+        self.robot_phase_state = QLabel("WAITING — NO MOTION")
+        self.robot_phase_state.setObjectName("HealthUnknown")
+        self.robot_phase_state.setWordWrap(True)
+        robot_layout.addWidget(self.robot_phase_title)
+        robot_layout.addWidget(self.robot_phase_state)
+        phase_row.addWidget(self.plan_phase_card, 1)
+        phase_row.addWidget(self.robot_phase_card, 1)
+        phase_panel.add_layout(phase_row)
+        layout.addWidget(phase_panel)
+
+        timing_panel = HUDPanel("TIME SYNCHRONIZATION AUDIT  |  ALL TIMES IN SECONDS")
+        self.timing_text = QPlainTextEdit()
+        self.timing_text.setReadOnly(True)
+        self.timing_text.setMaximumHeight(125)
+        self.timing_text.setPlaceholderText(
+            "Waiting for JointState stamp, trajectory desired time, and TF timestamp."
+        )
+        timing_panel.add_widget(self.timing_text)
+        layout.addWidget(timing_panel)
+
         diagnosis_panel = HUDPanel("STOP REASON / ROOT-CAUSE DIAGNOSIS")
         self.diagnosis_banner = QLabel("WAITING FOR EXECUTION DIAGNOSTICS")
         self.diagnosis_banner.setObjectName("HealthUnknown")
@@ -162,22 +215,6 @@ class RobotStatusPage(QWidget):
         top.addWidget(self.config_button)
         layout.addLayout(top)
 
-        progress_panel = HUDPanel("CSV PLAYBACK PROGRESS")
-        progress_row = QHBoxLayout()
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 1000)
-        self.progress_bar.setValue(0)
-        self.progress_bar.setFormat("%p%")
-        progress_row.addWidget(self.progress_bar, 1)
-        self.progress_label = QLabel("0 / 0 WAYPOINTS")
-        self.progress_label.setMinimumWidth(150)
-        progress_row.addWidget(self.progress_label)
-        progress_panel.add_layout(progress_row)
-        self.current_point_label = QLabel("GROUP --  /  WAYPOINT --  /  CSV LINE --")
-        self.current_point_label.setObjectName("Dim")
-        progress_panel.add_widget(self.current_point_label)
-        layout.addWidget(progress_panel)
-
         config_panel = HUDPanel("CSV SERVO PLAYER CONFIGURATION")
         self.config_path_label = QLabel(f"CONFIG FILE: {self.config_path}")
         self.config_path_label.setObjectName("Dim")
@@ -199,9 +236,11 @@ class RobotStatusPage(QWidget):
         joint_panel = HUDPanel(
             "LEFT ARM JOINT FEEDBACK / RAD  |  SAFE RANGE INCLUDES CONFIGURED MARGIN"
         )
-        self.joint_table = QTableWidget(7, 3)
+        self.joint_table = QTableWidget(7, 7)
         self.joint_table.setHorizontalHeaderLabels(
-            ["JOINT", "PLAN", "ACTUAL", "ERROR", "SAFE RANGE", "PHYSICAL RANGE"]
+            ["JOINT", "DESIRED(t) / rad", "ACTUAL / rad",
+             "TRACKING ERROR / rad", "GOAL ERROR / rad",
+             "SAFE RANGE / rad", "PHYSICAL RANGE / rad"]
         )
         self._configure_table(self.joint_table)
         self.joint_table.setMinimumHeight(300)
@@ -221,7 +260,7 @@ class RobotStatusPage(QWidget):
         self.joint_feedback_source_label.setWordWrap(True)
         for row, name in enumerate(self.JOINT_NAMES):
             self.joint_table.setItem(row, 0, QTableWidgetItem(name.replace("openarmx_left_joint", "J")))
-            for col in range(1, 3):
+            for col in range(1, 7):
                 self.joint_table.setItem(row, col, QTableWidgetItem("--"))
         joint_panel.add_widget(self.joint_table)
         joint_panel.add_widget(self.joint_feedback_source_label)
@@ -920,6 +959,68 @@ class RobotStatusPage(QWidget):
         self.diagnosis_banner.style().polish(self.diagnosis_banner)
         self.diagnosis_details.setPlainText("\\n".join(evidence))
 
+    @staticmethod
+    def _set_phase_label(label, text, state):
+        style = {"active": "HealthWarning", "passed": "HealthOK",
+                 "failed": "HealthCritical", "idle": "HealthUnknown"}.get(state, "HealthUnknown")
+        label.setObjectName(style)
+        label.setText(text)
+        label.style().unpolish(label)
+        label.style().polish(label)
+
+    def _update_execution_phases(self, data):
+        stage = str(data.get("stage") or "UNKNOWN").upper()
+        active = bool(data.get("trajectory_execution_active"))
+        fault = data.get("fault") if isinstance(data.get("fault"), dict) else {}
+        fault_type = str(fault.get("type") or "").upper()
+        last_error = str(data.get("last_error") or "").lower()
+        dry_run = not bool(data.get("execute_enabled"))
+
+        plan_state, plan_text = "idle", "WAITING FOR WAYPOINT"
+        robot_state, robot_text = "idle", "WAITING — NO ROBOT MOTION"
+        if stage == "PLANNING":
+            plan_state, plan_text = "active", "PLAN IN PROGRESS — MOVEIT COMPUTING PATH"
+        elif stage in {"MOVEIT_EXECUTION", "MOVEIT_EXECUTION_COMPLETE",
+                       "SERVO_CORRECTION", "SERVO_CORRECTION_COMPLETE",
+                       "WAYPOINT_COMPLETE", "PLAYBACK_PROGRESS", "PLAYBACK_FINISHED",
+                       "DRY_RUN_WAYPOINT_PLANNED"}:
+            plan_state, plan_text = "passed", "PLAN PASSED — TRAJECTORY ACCEPTED"
+
+        if stage == "MOVEIT_EXECUTION":
+            robot_state, robot_text = (
+                ("active", "ROBOT MOVING — MOVEIT TRAJECTORY EXECUTION")
+                if active else
+                ("active", "PLAN PASSED — WAITING FOR MOVEIT EXECUTION START")
+            )
+        elif stage == "MOVEIT_EXECUTION_COMPLETE":
+            robot_state, robot_text = "active", "MOVEIT COMPLETE — TCP SERVO CORRECTION NEXT"
+        elif stage == "SERVO_CORRECTION":
+            robot_state, robot_text = "active", "ROBOT MOVING — TCP SERVO CORRECTION"
+        elif stage == "SERVO_CORRECTION_COMPLETE":
+            robot_state, robot_text = "active", "SERVO COMPLETE — VERIFYING WAYPOINT"
+        elif stage in {"WAYPOINT_COMPLETE", "PLAYBACK_PROGRESS", "PLAYBACK_FINISHED"}:
+            robot_state, robot_text = "passed", "WAYPOINT COMPLETE — TARGET VERIFICATION PASSED"
+        elif stage == "DRY_RUN_WAYPOINT_PLANNED":
+            robot_state, robot_text = "idle", "DRY RUN — PLAN ONLY; NO ROBOT MOTION"
+
+        is_error = stage.startswith("ERROR") or bool(last_error) or bool(fault)
+        if is_error:
+            if fault_type in {"JOINT_LIMIT_MARGIN", "PLAN_INVALID"}:
+                plan_state, plan_text = "failed", f"PLAN REJECTED — {fault_type}"
+                robot_state, robot_text = "idle", "ROBOT MOTION NOT STARTED FOR THIS WAYPOINT"
+            elif "tolerance" in last_error or "servo" in last_error:
+                plan_state, plan_text = "passed", "PLAN PASSED — MOVEIT PATH ACCEPTED"
+                robot_state, robot_text = "failed", "ROBOT EXECUTION / TCP SERVO TOLERANCE FAILED"
+            else:
+                plan_state, plan_text = "idle", "PLAN RESULT UNKNOWN — SEE ROOT-CAUSE DIAGNOSIS"
+                robot_state, robot_text = "failed", "EXECUTION STOPPED — SEE ROOT-CAUSE DIAGNOSIS"
+
+        if dry_run and not is_error and stage == "MOVEIT_EXECUTION":
+            robot_state, robot_text = "idle", "DRY RUN — PLAN ONLY; NO ROBOT MOTION"
+
+        self._set_phase_label(self.plan_phase_state, plan_text, plan_state)
+        self._set_phase_label(self.robot_phase_state, robot_text, robot_state)
+
     def _evaluate_robot_health(self, data):
         critical, warnings = [], []
         states = data.get("joint_limit_state") or {}
@@ -1407,8 +1508,9 @@ class RobotStatusPage(QWidget):
         )
 
         actual_joints = data.get("joint_actual_rad") or {}
-        target_joints = data.get("joint_target_rad") or {}
-        joint_errors = data.get("joint_error_rad") or {}
+        target_joints = data.get("joint_desired_rad") or data.get("joint_target_rad") or {}
+        joint_errors = data.get("joint_tracking_error_rad") or data.get("joint_error_rad") or {}
+        goal_errors = data.get("joint_goal_error_rad") or {}
         joint_states = data.get("joint_limit_state") or {}
         feedback_age = data.get("joint_feedback_age_sec")
         feedback_fresh = data.get("joint_feedback_fresh")
@@ -1517,6 +1619,20 @@ class RobotStatusPage(QWidget):
         ]
         self.analysis_text.setPlainText("\n".join(analysis_lines))
 
+        desired_stamp = data.get("trajectory_desired_stamp_sec")
+        joint_desired_delta = data.get("joint_state_vs_desired_stamp_delta_sec")
+        interpolation_excess = data.get("trajectory_interpolation_excess_age_sec")
+        timing_lines = [
+            f"TELEMETRY SEQUENCE: {sequence if sequence is not None else '--'}  | SAMPLE AGE: {self._fmt(sample_age, 3)} s",
+            f"JOINTSTATE SOURCE STAMP: {self._fmt(joint_stamp, 3)} s  | FEEDBACK AGE: {age_text}",
+            f"DESIRED(t) STAMP: {self._fmt(desired_stamp, 3)} s  | INTERPOLATION EXCESS AGE: {self._fmt(interpolation_excess, 3)} s",
+            f"JOINTSTATE STAMP - DESIRED(t) STAMP: {self._fmt(joint_desired_delta, 3)} s  | TF - JOINTSTATE: {self._fmt(tf_joint_delta, 3)} s",
+            f"TF STAMP: {self._fmt(tf_stamp, 3)} s  | TF AGE: {self._fmt(data.get('actual_pose_tf_age_sec'), 3)} s  | TCP TIME-ALIGNED: {'YES' if data.get('actual_pose_time_aligned') else 'NO'}",
+            f"TRAJECTORY ELAPSED / DURATION: {execution_text}",
+        ]
+        self.timing_text.setPlainText("\\n".join(timing_lines))
+        self._update_execution_phases(data)
+
         alarm_rows = set()
         self.joint_row_severity = {}
         self.joint_limit_excess = {}
@@ -1535,9 +1651,11 @@ class RobotStatusPage(QWidget):
             safe_high = state.get("safe_upper_rad")
 
             # Signed tracking error is PLAN - ACTUAL, in radians.
+            goal_error_value = goal_errors.get(name)
             self._set_cell(self.joint_table, row, 1, self._fmt(planned, 3))
             self._set_cell(self.joint_table, row, 2, self._fmt(actual, 3))
             self._set_cell(self.joint_table, row, 3, self._fmt(error, 3))
+            self._set_cell(self.joint_table, row, 4, self._fmt(goal_error_value, 3))
             safe_text = (
                 f"[{self._fmt(safe_low, 3)}, {self._fmt(safe_high, 3)}]"
                 if safe_low is not None and safe_high is not None else "--"
@@ -1546,8 +1664,8 @@ class RobotStatusPage(QWidget):
                 f"[{self._fmt(physical_low, 3)}, {self._fmt(physical_high, 3)}]"
                 if physical_low is not None and physical_high is not None else "--"
             )
-            self._set_cell(self.joint_table, row, 4, safe_text)
-            self._set_cell(self.joint_table, row, 5, physical_text)
+            self._set_cell(self.joint_table, row, 5, safe_text)
+            self._set_cell(self.joint_table, row, 6, physical_text)
 
             actual_outside_physical = (
                 actual is not None and physical_low is not None and physical_high is not None

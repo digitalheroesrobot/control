@@ -111,71 +111,92 @@ class RobotStatusPage(QWidget):
         sidebar_layout = QVBoxLayout(self.config_sidebar)
         sidebar_layout.setContentsMargins(8, 12, 8, 12)
         sidebar_layout.setSpacing(10)
-        config_panel = HUDPanel("PLAYER CONFIGURATION  /  LIVE HUD")
-        self.config_source_label = QLabel("SOURCE: LOCAL JSON CONFIG")
+        config_panel = HUDPanel("ACTIVE PLAYER SETTINGS")
+        self.config_source_label = QLabel("● SAVED CONFIGURATION  /  PLAYER STATUS UNKNOWN")
         self.config_source_label.setObjectName("HealthUnknown")
+        self.config_source_label.setWordWrap(True)
         config_panel.add_widget(self.config_source_label)
 
         metric_grid = QGridLayout()
         metric_grid.setContentsMargins(0, 4, 0, 4)
-        metric_grid.setHorizontalSpacing(8)
-        metric_grid.setVerticalSpacing(8)
+        metric_grid.setHorizontalSpacing(6)
+        metric_grid.setVerticalSpacing(7)
         self.config_metric_labels = {}
-        # Derive every HUD metric from the same field metadata used by the
-        # configuration editor: one source of truth, no duplicated key list.
+        # Only the five operator-requested settings are displayed.
         metric_specs = [
-            (key, title.upper(), suffix.strip(), decimals)
-            for key, title, _minimum, _maximum, _step, suffix, decimals
-            in PlayerConfigDialog.SCALAR_FIELDS
+            ("joint_limit_margin", "🛡", "JOINT LIMIT MARGIN", "rad", 3),
+            ("position_tolerance", "🎯", "POSITION TOLERANCE", "m", 3),
+            ("orientation_tolerance", "🧭", "ORIENTATION TOLERANCE", "rad", 3),
+            ("servo_rate", "⏱", "SERVO UPDATE RATE", "Hz", 0),
         ]
-        for index, (key, title, unit, digits) in enumerate(metric_specs):
+        for index, (key, icon, title, unit, digits) in enumerate(metric_specs):
             card = QFrame()
             card.setObjectName("SubPanel")
-            card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(8, 7, 8, 7)
-            card_layout.setSpacing(2)
+            card_layout = QHBoxLayout(card)
+            card_layout.setContentsMargins(9, 7, 9, 7)
+            card_layout.setSpacing(8)
+            icon_label = QLabel(icon)
+            icon_label.setMinimumWidth(28)
+            icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            icon_label.setStyleSheet("font-size: 20px;")
+            text_layout = QVBoxLayout()
+            text_layout.setContentsMargins(0, 0, 0, 0)
+            text_layout.setSpacing(1)
             title_label = QLabel(title)
             title_label.setObjectName("Dim")
+            title_label.setWordWrap(True)
             value_label = QLabel("--")
             value_label.setObjectName("Value")
-            value_label.setMinimumHeight(26)
-            unit_label = QLabel(unit or " ")
+            value_label.setWordWrap(True)
+            unit_label = QLabel(unit)
             unit_label.setObjectName("Dim")
-            card_layout.addWidget(title_label)
-            card_layout.addWidget(value_label)
-            card_layout.addWidget(unit_label)
-            metric_grid.addWidget(card, index // 2, index % 2)
+            text_layout.addWidget(title_label)
+            text_layout.addWidget(value_label)
+            text_layout.addWidget(unit_label)
+            card_layout.addWidget(icon_label)
+            card_layout.addLayout(text_layout, 1)
+            metric_grid.addWidget(card, index, 0)
             self.config_metric_labels[key] = (value_label, digits)
+
         config_panel.add_layout(metric_grid)
 
-        detour_title = QLabel("LIMIT DETOUR DISTANCES  /  m")
-        detour_title.setObjectName("Section")
-        config_panel.add_widget(detour_title)
-        self.config_detour_label = QLabel("--")
-        self.config_detour_label.setObjectName("Value")
-        self.config_detour_label.setWordWrap(True)
-        config_panel.add_widget(self.config_detour_label)
-
-        limits_title = QLabel("JOINT POSITION LIMITS  /  rad")
+        limits_card = QFrame()
+        limits_card.setObjectName("SubPanel")
+        limits_layout = QVBoxLayout(limits_card)
+        limits_layout.setContentsMargins(9, 8, 9, 8)
+        limits_layout.setSpacing(5)
+        limits_heading = QHBoxLayout()
+        limits_icon = QLabel("↔")
+        limits_icon.setStyleSheet("font-size: 20px;")
+        limits_title = QLabel("JOINT POSITION LIMITS")
         limits_title.setObjectName("Section")
-        config_panel.add_widget(limits_title)
+        limits_heading.addWidget(limits_icon)
+        limits_heading.addWidget(limits_title, 1)
+        limits_layout.addLayout(limits_heading)
+        limits_unit = QLabel("LEFT ARM  ·  RADIANS")
+        limits_unit.setObjectName("Dim")
+        limits_layout.addWidget(limits_unit)
         self.config_joint_limit_labels = {}
         limits_grid = QGridLayout()
         limits_grid.setContentsMargins(0, 0, 0, 0)
-        limits_grid.setHorizontalSpacing(8)
-        limits_grid.setVerticalSpacing(3)
+        limits_grid.setHorizontalSpacing(5)
+        limits_grid.setVerticalSpacing(4)
         for row in range(7):
             joint_label = QLabel(f"J{row + 1}")
             joint_label.setObjectName("Dim")
             range_label = QLabel("--  TO  --")
             range_label.setObjectName("Value")
+            range_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             limits_grid.addWidget(joint_label, row, 0)
             limits_grid.addWidget(range_label, row, 1)
             self.config_joint_limit_labels[f"openarmx_left_joint{row + 1}"] = range_label
-        config_panel.add_layout(limits_grid)
+        limits_layout.addLayout(limits_grid)
+        config_panel.add_widget(limits_card)
+
         config_scroll = QScrollArea()
         config_scroll.setWidgetResizable(True)
         config_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        config_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         config_scroll.setWidget(config_panel)
         sidebar_layout.addWidget(config_scroll, 1)
         sidebar_layout.addStretch(0)
@@ -703,49 +724,76 @@ class RobotStatusPage(QWidget):
                 same_path = str(Path(reported_path).expanduser()) == str(self.config_path)
             self.config_button.setEnabled(same_path)
             self.config_button.setToolTip(
-                "" if same_path else "Player is loading a different config file. Editing is disabled to avoid changing the wrong file."
+                "" if same_path else
+                "Player is loading a different config file. Editing is disabled to avoid changing the wrong file."
             )
         elif not runtime:
             self.config_button.setEnabled(True)
 
-        if not isinstance(config, dict):
-            if runtime:
-                self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
-                self.config_source_label.setStyleSheet(f"color: {COLORS['yellow']};")
-            return
-
-        missing = [key for key in self.config_metric_labels if key not in config]
-        if missing:
-            self.config_source_label.setText("SOURCE: CONFIG INCOMPLETE  /  " + ", ".join(missing))
-            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
-            return
-
         try:
-            for key, (label, digits) in self.config_metric_labels.items():
-                value = config[key]
-                label.setText(str(int(value)) if key == "limit_replan_attempts" else f"{float(value):.{digits}f}")
-
-            detours = config.get("limit_detour_distances") or []
-            self.config_detour_label.setText(
-                "   /   ".join(f"{float(value):.3f}" for value in detours) if detours else "--"
+            saved = self._read_player_config()
+        except Exception as exc:
+            self.config_source_label.setText("✖ CONFIG FILE ERROR")
+            self.config_source_label.setStyleSheet(
+                f"color: {COLORS['red']}; font-weight: bold;"
             )
-            limits = config.get("joint_limits") or {}
-            for joint_name, label in self.config_joint_limit_labels.items():
-                bounds = limits.get(joint_name)
-                if isinstance(bounds, (list, tuple)) and len(bounds) == 2:
-                    label.setText(f"{float(bounds[0]):.3f}   —   {float(bounds[1]):.3f}")
-                else:
-                    label.setText("--  TO  --")
+            for label, _digits in self.config_metric_labels.values():
+                label.setText("--")
+            for label in self.config_joint_limit_labels.values():
+                label.setText("--")
+            return
 
-            if runtime:
-                self.config_source_label.setText("● LIVE PLAYER CONFIGURATION")
-                self.config_source_label.setStyleSheet(f"color: {COLORS['green']}; font-weight: bold;")
-            else:
-                self.config_source_label.setText("○ LOCAL JSON  /  PLAYER REPORT PENDING")
-                self.config_source_label.setStyleSheet(f"color: {COLORS['cyan']};")
-        except (KeyError, TypeError, ValueError, OverflowError):
-            self.config_source_label.setText("SOURCE: INVALID CONFIGURATION DATA")
-            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
+        required = tuple(self.config_metric_labels.keys()) + ("joint_limits",)
+        matches = False
+        if isinstance(config, dict) and all(key in config for key in required):
+            try:
+                matches = all(
+                    math.isclose(float(config[key]), float(saved[key]), rel_tol=0.0, abs_tol=1e-9)
+                    for key in self.config_metric_labels
+                )
+                for joint_name in self.config_joint_limit_labels:
+                    live_bounds = config["joint_limits"].get(joint_name)
+                    saved_bounds = saved["joint_limits"].get(joint_name)
+                    if not isinstance(live_bounds, (list, tuple)) or len(live_bounds) != 2:
+                        matches = False
+                        break
+                    if not isinstance(saved_bounds, (list, tuple)) or len(saved_bounds) != 2:
+                        matches = False
+                        break
+                    if not all(
+                        math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=1e-9)
+                        for a, b in zip(live_bounds, saved_bounds)
+                    ):
+                        matches = False
+                        break
+            except (TypeError, ValueError, OverflowError, AttributeError):
+                matches = False
+
+        # The HUD always renders the values read back from the JSON file.
+        # It labels them as applied only when the running Player reports an
+        # exact numeric match for all four scalar settings and all seven limits.
+        for key, (label, digits) in self.config_metric_labels.items():
+            value = saved[key]
+            label.setText(f"{float(value):.{digits}f}")
+        for joint_name, label in self.config_joint_limit_labels.items():
+            low, high = saved["joint_limits"][joint_name]
+            label.setText(f"{float(low):.3f}  —  {float(high):.3f}")
+
+        if runtime and matches:
+            self.config_source_label.setText("✓ APPLIED  =  SAVED JSON")
+            self.config_source_label.setStyleSheet(
+                f"color: {COLORS['green']}; font-weight: bold;"
+            )
+        elif runtime:
+            self.config_source_label.setText("⚠ PLAYER CONFIG ≠ SAVED JSON")
+            self.config_source_label.setStyleSheet(
+                f"color: {COLORS['red']}; font-weight: bold;"
+            )
+        else:
+            self.config_source_label.setText("● SAVED JSON  ·  WAITING FOR PLAYER CONFIRMATION")
+            self.config_source_label.setStyleSheet(
+                f"color: {COLORS['yellow']}; font-weight: bold;"
+            )
 
     def _toggle_config_sidebar(self, expanded):
         self.config_sidebar.setVisible(bool(expanded))

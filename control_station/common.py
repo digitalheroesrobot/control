@@ -393,3 +393,223 @@ def stop_terminal_process_group(pgid, graceful_seconds=5.0):
     return not terminal_process_group_exists(pgid)
 
 
+
+
+# ============================================================
+# ROS 2 / RViz STARTUP SESSION CLEANUP
+# ============================================================
+
+def _current_process_ancestors():
+    """Return PIDs in this Control Station's own parent chain."""
+    protected = {os.getpid()}
+    pid = os.getpid()
+    while pid > 1:
+        try:
+            status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8")
+            match = re.search(r"^PPid:\s+(\d+)", status, re.MULTILINE)
+            if not match:
+                break
+            pid = int(match.group(1))
+            protected.add(pid)
+        except (OSError, ValueError):
+            break
+    return protected
+
+
+def _is_ros_or_rviz_process(pid, protected_pids):
+    """Identify active ROS 2/RViz processes for startup cleanup."""
+    if pid in protected_pids:
+        return False
+
+    proc = Path(f"/proc/{pid}")
+    try:
+        raw_cmd = (proc / "cmdline").read_bytes()
+        cmd = raw_cmd.replace(b"\0", b" ").decode("utf-8", errors="replace").strip()
+        if not cmd:
+            return False
+
+        exe = Path(f"/proc/{pid}/comm").read_text(
+            encoding="utf-8"
+        ).strip().lower()
+
+        # A shell/terminal may have ROS environment variables simply because
+        # the user sourced ROS in that terminal. Do not kill the terminal
+        # unless its actual command line is explicitly running ROS/RViz.
+        shell_or_terminal = {
+            "bash", "sh", "zsh", "fish", "gnome-terminal-",
+            "gnome-terminal", "konsole", "xterm", "ptyxis",
+            "code", "gnome-shell",
+        }
+        cmd_lower = cmd.lower()
+        explicit_ros_command = any(
+            token in cmd_lower
+            for token in (
+                "ros2 ",
+                "/ros2",
+                "rviz",
+                "move_group",
+                "robot_state_publisher",
+                "joint_state_publisher",
+                "component_container",
+                "rosbag",
+            )
+        )
+        if exe in shell_or_terminal and not explicit_ros_command:
+            return False
+
+        env = (proc / "environ").read_bytes().split(b"\0")
+        env_map = {}
+        for item in env:
+            if b"=" in item:
+                key, value = item.split(b"=", 1)
+                env_map[key] = value
+
+        ros_env = (
+            env_map.get(b"ROS_VERSION") == b"2"
+            or b"AMENT_PREFIX_PATH" in env_map
+            or b"RMW_IMPLEMENTATION" in env_map
+        )
+        return ros_env or explicit_ros_command
+
+    except (OSError, PermissionError):
+        return False
+
+
+def cleanup_all_ros_rviz_processes():
+    """
+    Stop ROS 2/RViz processes before starting a new Control Station session.
+
+    The Control Station is the exclusive ROS 2/RViz session on the robot PC
+    while it is being launched. Therefore startup cleanup intentionally keeps
+    the existing behavior of removing stale ROS/RViz sessions left by prior
+    terminals, launches, or crashed Control Station instances.
+    """
+    protected = _current_process_ancestors()
+    targets = []
+
+    try:
+        proc_entries = list(Path("/proc").iterdir())
+    except OSError as exc:
+        return False, [f"Cannot inspect /proc for ROS startup cleanup: {exc}"]
+
+    for entry in proc_entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if _is_ros_or_rviz_process(pid, protected):
+            targets.append(pid)
+
+    stopped = []
+    failed = []
+
+    # Give ROS nodes a chance to shut down their child processes cleanly.
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGINT)
+            stopped.append(pid)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            failed.append(pid)
+
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        alive = []
+        for pid in stopped:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                alive.append(pid)
+        stopped = alive
+        if not stopped:
+            break
+        time.sleep(0.1)
+
+    for pid in list(stopped):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            stopped.remove(pid)
+        except PermissionError:
+            failed.append(pid)
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        alive = []
+        for pid in stopped:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                alive.append(pid)
+        stopped = alive
+        if not stopped:
+            break
+        time.sleep(0.1)
+
+    # Last resort, but only for the ROS/RViz PIDs identified above.
+    for pid in list(stopped):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            stopped.remove(pid)
+        except PermissionError:
+            failed.append(pid)
+
+    if stopped:
+        time.sleep(0.2)
+
+    # The ROS 2 CLI daemon is separate from application launch processes and
+    # must also be stopped so the new session starts with a clean graph cache.
+    daemon_result = "ROS 2 CLI daemon stop command was unavailable."
+    ros2_cli = shutil.which("ros2")
+    if ros2_cli:
+        try:
+            result = subprocess.run(
+                [ros2_cli, "daemon", "stop"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            daemon_result = (
+                "ROS 2 CLI daemon stopped."
+                if result.returncode == 0
+                else (
+                    f"ROS 2 CLI daemon stop returned {result.returncode}: "
+                    f"{result.stdout.strip()}"
+                )
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            daemon_result = f"ROS 2 CLI daemon stop failed: {exc}"
+
+    remaining = []
+    for pid in stopped:
+        try:
+            os.kill(pid, 0)
+            remaining.append(pid)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            remaining.append(pid)
+
+    failed.extend(remaining)
+    details = [
+        f"Stopped {len(targets) - len(failed)} ROS/RViz process(es).",
+        daemon_result,
+    ]
+
+    if failed:
+        details.append(
+            "Could not stop process PID(s): "
+            + ", ".join(map(str, sorted(set(failed))))
+        )
+        return False, details
+
+    return True, details

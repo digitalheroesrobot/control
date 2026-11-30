@@ -330,8 +330,10 @@ class RobotStatusPage(QWidget):
         self.joint_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.joint_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.joint_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
+            QHeaderView.ResizeMode.ResizeToContents
         )
+        for column in range(7, 11):
+            self.joint_table.setColumnWidth(column, 125)
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
         self.joint_row_severity = {}
@@ -456,6 +458,12 @@ class RobotStatusPage(QWidget):
         )
         self._configure_table(self.waypoint_table)
         self.waypoint_table.setMinimumHeight(340)
+        self.waypoint_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.waypoint_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        for column in range(10, 14):
+            self.waypoint_table.setColumnWidth(column, 135)
         self.waypoint_table.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerItem
         )
@@ -2141,10 +2149,10 @@ class RobotStatusPage(QWidget):
         # authoritative even when the player groups non-contiguous IDs.
         csv_line = int(data.get("csv_line") or 0)
         row_index = csv_line - 2 if csv_line >= 2 else -1
+        for waypoint_row in range(self.waypoint_table.rowCount()):
+            for column in range(10, 14):
+                self._set_cell(self.waypoint_table, waypoint_row, column, "--")
         if 0 <= row_index < self.waypoint_table.rowCount():
-            for waypoint_row in range(self.waypoint_table.rowCount()):
-                for column in range(10, 14):
-                    self._set_cell(self.waypoint_table, waypoint_row, column, "--")
             self._set_cell(self.waypoint_table, row_index, 10, self._fmt(desired_stamp, 3))
             self._set_cell(self.waypoint_table, row_index, 11, self._fmt(joint_stamp, 3))
             self._set_cell(self.waypoint_table, row_index, 12, self._fmt(joint_desired_delta, 3))

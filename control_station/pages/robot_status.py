@@ -36,7 +36,7 @@ from ..common import (
     COLORS,
     HUDPanel,
 )
-from PySide6.QtWidgets import QSplitter, QToolButton
+from PySide6.QtWidgets import QSplitter, QToolButton, QGridLayout
 from .robot_control import PlayerConfigDialog
 
 # PAGE 03 - ROBOT STATUS
@@ -111,21 +111,74 @@ class RobotStatusPage(QWidget):
         sidebar_layout = QVBoxLayout(self.config_sidebar)
         sidebar_layout.setContentsMargins(8, 12, 8, 12)
         sidebar_layout.setSpacing(10)
-        config_panel = HUDPanel("CSV SERVO PLAYER CONFIGURATION")
-        self.config_path_label = QLabel(f"CONFIG FILE: {self.config_path}")
-        self.config_path_label.setObjectName("Dim")
-        self.config_path_label.setWordWrap(True)
-        config_panel.add_widget(self.config_path_label)
-        self.config_summary = QLabel("CONFIGURATION: WAITING FOR PLAYER TELEMETRY")
-        self.config_summary.setWordWrap(True)
-        self.config_summary.setObjectName("Value")
-        config_panel.add_widget(self.config_summary)
-        self.player_config_summary = QLabel("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
-        self.player_config_summary.setWordWrap(True)
-        self.player_config_summary.setObjectName("Dim")
-        config_panel.add_widget(self.player_config_summary)
-        sidebar_layout.addWidget(config_panel)
-        sidebar_layout.addStretch(1)
+        config_panel = HUDPanel("PLAYER CONFIGURATION  /  LIVE HUD")
+        self.config_source_label = QLabel("SOURCE: LOCAL JSON CONFIG")
+        self.config_source_label.setObjectName("HealthUnknown")
+        config_panel.add_widget(self.config_source_label)
+
+        metric_grid = QGridLayout()
+        metric_grid.setContentsMargins(0, 4, 0, 4)
+        metric_grid.setHorizontalSpacing(8)
+        metric_grid.setVerticalSpacing(8)
+        self.config_metric_labels = {}
+        # Derive every HUD metric from the same field metadata used by the
+        # configuration editor: one source of truth, no duplicated key list.
+        metric_specs = [
+            (key, title.upper(), suffix.strip(), decimals)
+            for key, title, _minimum, _maximum, _step, suffix, decimals
+            in PlayerConfigDialog.SCALAR_FIELDS
+        ]
+        for index, (key, title, unit, digits) in enumerate(metric_specs):
+            card = QFrame()
+            card.setObjectName("SubPanel")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(8, 7, 8, 7)
+            card_layout.setSpacing(2)
+            title_label = QLabel(title)
+            title_label.setObjectName("Dim")
+            value_label = QLabel("--")
+            value_label.setObjectName("Value")
+            value_label.setMinimumHeight(26)
+            unit_label = QLabel(unit or " ")
+            unit_label.setObjectName("Dim")
+            card_layout.addWidget(title_label)
+            card_layout.addWidget(value_label)
+            card_layout.addWidget(unit_label)
+            metric_grid.addWidget(card, index // 2, index % 2)
+            self.config_metric_labels[key] = (value_label, digits)
+        config_panel.add_layout(metric_grid)
+
+        detour_title = QLabel("LIMIT DETOUR DISTANCES  /  m")
+        detour_title.setObjectName("Section")
+        config_panel.add_widget(detour_title)
+        self.config_detour_label = QLabel("--")
+        self.config_detour_label.setObjectName("Value")
+        self.config_detour_label.setWordWrap(True)
+        config_panel.add_widget(self.config_detour_label)
+
+        limits_title = QLabel("JOINT POSITION LIMITS  /  rad")
+        limits_title.setObjectName("Section")
+        config_panel.add_widget(limits_title)
+        self.config_joint_limit_labels = {}
+        limits_grid = QGridLayout()
+        limits_grid.setContentsMargins(0, 0, 0, 0)
+        limits_grid.setHorizontalSpacing(8)
+        limits_grid.setVerticalSpacing(3)
+        for row in range(7):
+            joint_label = QLabel(f"J{row + 1}")
+            joint_label.setObjectName("Dim")
+            range_label = QLabel("--  TO  --")
+            range_label.setObjectName("Value")
+            limits_grid.addWidget(joint_label, row, 0)
+            limits_grid.addWidget(range_label, row, 1)
+            self.config_joint_limit_labels[f"openarmx_left_joint{row + 1}"] = range_label
+        config_panel.add_layout(limits_grid)
+        config_scroll = QScrollArea()
+        config_scroll.setWidgetResizable(True)
+        config_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        config_scroll.setWidget(config_panel)
+        sidebar_layout.addWidget(config_scroll, 1)
+        sidebar_layout.addStretch(0)
         splitter.addWidget(self.config_sidebar)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
@@ -264,19 +317,23 @@ class RobotStatusPage(QWidget):
         joint_panel = HUDPanel(
             "LEFT ARM JOINT FEEDBACK / RAD  |  SAFE RANGE INCLUDES CONFIGURED MARGIN"
         )
-        self.joint_table = QTableWidget(7, 7)
+        self.joint_table = QTableWidget(7, 11)
         self.joint_table.setHorizontalHeaderLabels(
             ["JOINT", "DESIRED(t) / rad", "ACTUAL / rad",
              "TRACKING ERROR / rad", "GOAL ERROR / rad",
-             "SAFE RANGE / rad", "PHYSICAL RANGE / rad"]
+             "SAFE RANGE / rad", "PHYSICAL RANGE / rad",
+             "DESIRED STAMP / s", "JOINTSTATE STAMP / s",
+             "SYNC Δt / s", "FEEDBACK AGE / s"]
         )
         self._configure_table(self.joint_table)
         self.joint_table.setMinimumHeight(300)
         self.joint_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.joint_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.joint_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.Stretch
+            QHeaderView.ResizeMode.ResizeToContents
         )
+        for column in range(7, 11):
+            self.joint_table.setColumnWidth(column, 125)
         self.joint_alarm_rows = set()
         self.joint_alarm_phase = False
         self.joint_row_severity = {}
@@ -288,9 +345,18 @@ class RobotStatusPage(QWidget):
         self.joint_feedback_source_label.setWordWrap(True)
         for row, name in enumerate(self.JOINT_NAMES):
             self.joint_table.setItem(row, 0, QTableWidgetItem(name.replace("openarmx_left_joint", "J")))
-            for col in range(1, 7):
+            for col in range(1, 11):
                 self.joint_table.setItem(row, col, QTableWidgetItem("--"))
         joint_panel.add_widget(self.joint_table)
+        joint_time_legend = QLabel(
+            "TIME COLUMNS: DESIRED STAMP = trajectory sample time  |  "
+            "JOINTSTATE STAMP = sensor_msgs/JointState.header.stamp  |  "
+            "SYNC Δt = JOINTSTATE − DESIRED (positive = newer feedback)  |  "
+            "FEEDBACK AGE = sample age"
+        )
+        joint_time_legend.setObjectName("Dim")
+        joint_time_legend.setWordWrap(True)
+        joint_panel.add_widget(joint_time_legend)
         joint_panel.add_widget(self.joint_feedback_source_label)
         live_grid.addWidget(joint_panel, 0, 0)
 
@@ -384,18 +450,34 @@ class RobotStatusPage(QWidget):
         file_row.addWidget(self.load_csv_button)
         csv_panel.add_layout(file_row)
 
-        self.waypoint_table = QTableWidget(0, 10)
+        self.waypoint_table = QTableWidget(0, 14)
         self.waypoint_table.setHorizontalHeaderLabels(
-            ["#", "GROUP", "t", "x", "y", "z", "qx", "qy", "qz", "qw"]
+            ["#", "GROUP", "CSV t / s", "x / m", "y / m", "z / m",
+             "qx", "qy", "qz", "qw", "DESIRED STAMP / s",
+             "JOINTSTATE STAMP / s", "SYNC Δt / s", "FEEDBACK AGE / s"]
         )
         self._configure_table(self.waypoint_table)
         self.waypoint_table.setMinimumHeight(340)
+        self.waypoint_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.waypoint_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        for column in range(10, 14):
+            self.waypoint_table.setColumnWidth(column, 135)
         self.waypoint_table.setVerticalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerItem
         )
         # Keep CSV rows visually uniform; current-waypoint selection is styled separately.
         self.waypoint_table.setAlternatingRowColors(False)
         csv_panel.add_widget(self.waypoint_table)
+        self.waypoint_time_legend = QLabel(
+            "The highlighted waypoint row shows its live DESIRED(t) stamp, "
+            "JointState feedback stamp, signed synchronization delta, and feedback age. "
+            "Other waypoint rows are planned CSV data only."
+        )
+        self.waypoint_time_legend.setObjectName("Dim")
+        self.waypoint_time_legend.setWordWrap(True)
+        csv_panel.add_widget(self.waypoint_time_legend)
         self.csv_summary = QLabel("CSV NOT LOADED")
         self.csv_summary.setObjectName("Dim")
         csv_panel.add_widget(self.csv_summary)
@@ -522,7 +604,8 @@ class RobotStatusPage(QWidget):
         try:
             self._update_config_display(self._read_player_config())
         except Exception as exc:
-            self.config_summary.setText(f"CONFIGURATION ERROR: {exc}")
+            self.config_source_label.setText(f"LOCAL CONFIG ERROR: {exc}")
+            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(100)
@@ -622,37 +705,47 @@ class RobotStatusPage(QWidget):
             self.config_button.setToolTip(
                 "" if same_path else "Player is loading a different config file. Editing is disabled to avoid changing the wrong file."
             )
-        else:
+        elif not runtime:
             self.config_button.setEnabled(True)
-        path_text = f"GUI CONFIG: {self.config_path}"
-        if self.player_reported_config_path:
-            path_text += f"\nLAST PLAYER REPORTED: {self.player_reported_config_path}"
-        self.config_path_label.setText(path_text)
+
         if not isinstance(config, dict):
             if runtime:
-                self.player_config_summary.setText("PLAYER RUNTIME CONFIG: NOT PROVIDED BY TELEMETRY")
+                self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
+                self.config_source_label.setStyleSheet(f"color: {COLORS['yellow']};")
             return
+
+        missing = [key for key in self.config_metric_labels if key not in config]
+        if missing:
+            self.config_source_label.setText("SOURCE: CONFIG INCOMPLETE  /  " + ", ".join(missing))
+            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
+            return
+
         try:
-            summary = (
-                f"MARGIN {float(config['joint_limit_margin']):.4f} rad  |  "
-                f"REPLAN {int(config['limit_replan_attempts'])}  |  "
-                f"POSITION TOL {float(config['position_tolerance']):.3f} m  |  "
-                f"ORIENTATION TOL {float(config['orientation_tolerance']):.3f} rad\n"
-                f"SERVO {float(config['servo_rate']):.1f} Hz  |  "
-                f"LINEAR GAIN {float(config['servo_linear_gain']):.3f}  |  "
-                f"ANGULAR GAIN {float(config['servo_angular_gain']):.3f}  |  "
-                f"MAX LINEAR {float(config['max_linear_speed']):.3f} m/s  |  "
-                f"MAX ANGULAR {float(config['max_angular_speed']):.3f} rad/s"
+            for key, (label, digits) in self.config_metric_labels.items():
+                value = config[key]
+                label.setText(str(int(value)) if key == "limit_replan_attempts" else f"{float(value):.{digits}f}")
+
+            detours = config.get("limit_detour_distances") or []
+            self.config_detour_label.setText(
+                "   /   ".join(f"{float(value):.3f}" for value in detours) if detours else "--"
             )
+            limits = config.get("joint_limits") or {}
+            for joint_name, label in self.config_joint_limit_labels.items():
+                bounds = limits.get(joint_name)
+                if isinstance(bounds, (list, tuple)) and len(bounds) == 2:
+                    label.setText(f"{float(bounds[0]):.3f}   —   {float(bounds[1]):.3f}")
+                else:
+                    label.setText("--  TO  --")
+
             if runtime:
-                self.player_config_summary.setText("PLAYER RUNTIME: " + summary)
+                self.config_source_label.setText("● LIVE PLAYER CONFIGURATION")
+                self.config_source_label.setStyleSheet(f"color: {COLORS['green']}; font-weight: bold;")
             else:
-                self.config_summary.setText("CONFIG FILE: " + summary)
-        except (KeyError, TypeError, ValueError):
-            if runtime:
-                self.player_config_summary.setText("PLAYER RUNTIME CONFIGURATION TELEMETRY IS INCOMPLETE")
-            else:
-                self.config_summary.setText("CONFIG FILE IS INCOMPLETE")
+                self.config_source_label.setText("○ LOCAL JSON  /  PLAYER REPORT PENDING")
+                self.config_source_label.setStyleSheet(f"color: {COLORS['cyan']};")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            self.config_source_label.setText("SOURCE: INVALID CONFIGURATION DATA")
+            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
 
     def _toggle_config_sidebar(self, expanded):
         self.config_sidebar.setVisible(bool(expanded))
@@ -1269,7 +1362,12 @@ class RobotStatusPage(QWidget):
         self.progress_bar.setValue(0)
         self.progress_label.setText("0 / 0 WAYPOINTS")
         self.current_point_label.setText("GROUP --  /  WAYPOINT --  /  CSV LINE --  /  INDEX --")
-        self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR THIS RUN")
+        self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
+        self.config_source_label.setStyleSheet(f"color: {COLORS['yellow']};")
+        for label, _digits in self.config_metric_labels.values():
+            label.setText("--")
+        for label in self.config_joint_limit_labels.values():
+            label.setText("--  TO  --")
         self._set_health_state("UNKNOWN", [
             "A new CSV player session has started.",
             "Waiting for fresh telemetry from this execution."
@@ -1409,7 +1507,7 @@ class RobotStatusPage(QWidget):
                     break
             self.telemetry_status.setText("PLAYER RUNNING  /  WAITING FOR FIRST TELEMETRY")
             self.stage_label.setText("STAGE: --")
-            self.player_config_summary.setText("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
+            self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
         self.player_was_running = running
         echo_running = (
             self.telemetry_process is not None
@@ -1700,6 +1798,10 @@ class RobotStatusPage(QWidget):
             )
             self._set_cell(self.joint_table, row, 5, safe_text)
             self._set_cell(self.joint_table, row, 6, physical_text)
+            self._set_cell(self.joint_table, row, 7, self._fmt(desired_stamp, 3))
+            self._set_cell(self.joint_table, row, 8, self._fmt(joint_stamp, 3))
+            self._set_cell(self.joint_table, row, 9, self._fmt(joint_desired_delta, 3))
+            self._set_cell(self.joint_table, row, 10, self._fmt(feedback_age, 3))
 
             actual_outside_physical = (
                 actual is not None and physical_low is not None and physical_high is not None
@@ -2048,6 +2150,14 @@ class RobotStatusPage(QWidget):
         csv_line = int(data.get("csv_line") or 0)
         row_index = csv_line - 2 if csv_line >= 2 else -1
         if 0 <= row_index < self.waypoint_table.rowCount():
+            previous_row = self.last_followed_waypoint_row
+            if previous_row != row_index and 0 <= previous_row < self.waypoint_table.rowCount():
+                for column in range(10, 14):
+                    self._set_cell(self.waypoint_table, previous_row, column, "--")
+            self._set_cell(self.waypoint_table, row_index, 10, self._fmt(desired_stamp, 3))
+            self._set_cell(self.waypoint_table, row_index, 11, self._fmt(joint_stamp, 3))
+            self._set_cell(self.waypoint_table, row_index, 12, self._fmt(joint_desired_delta, 3))
+            self._set_cell(self.waypoint_table, row_index, 13, self._fmt(feedback_age, 3))
             self.waypoint_table.selectRow(row_index)
             # Keep the active waypoint pinned to the fifth visible row on
             # every telemetry update, even if the operator scrolls manually.
@@ -2055,6 +2165,10 @@ class RobotStatusPage(QWidget):
                 max(0, row_index - 4)
             )
             self.last_followed_waypoint_row = row_index
+        elif 0 <= self.last_followed_waypoint_row < self.waypoint_table.rowCount():
+            for column in range(10, 14):
+                self._set_cell(self.waypoint_table, self.last_followed_waypoint_row, column, "--")
+            self.last_followed_waypoint_row = -1
 
     def show_fault_history(self):
         path = self.FAULT_HISTORY_PATH

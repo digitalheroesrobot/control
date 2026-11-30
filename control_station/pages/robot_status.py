@@ -38,6 +38,7 @@ from ..common import (
     COLORS,
     HUDPanel,
 )
+from PySide6.QtWidgets import QSplitter, QToolButton
 from .robot_control import PlayerConfigDialog
 
 # PAGE 03 - ROBOT STATUS

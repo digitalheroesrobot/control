@@ -1,6 +1,6 @@
 """Robot launch, execution, and player configuration page."""
 
-from ...common import (
+from ..common import (
     math,
     os,
     shlex,

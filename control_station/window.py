@@ -206,10 +206,10 @@ class MainWindow(QMainWindow):
             self.write_log(message)
 
         try:
-            shutdown_step(1, "[1/8] Stopping CSV player, MoveIt, Servo and simulation...")
+            shutdown_step(1, "[1/7] Stopping CSV player, MoveIt, Servo and simulation...")
             if hasattr(self, "robot_control_page"):
                 self.robot_control_page.shutdown_all(graceful_timeout=15.0)
-            shutdown_step(2, "[2/8] Stopping CAN setup, motor manager and calibration...")
+            shutdown_step(2, "[2/7] Stopping CAN setup, motor manager and calibration...")
             if hasattr(self, "device_page"):
                 self.device_page.shutdown_all()
             shutdown_step(3, "[3/7] Stopping parameter and build processes...")

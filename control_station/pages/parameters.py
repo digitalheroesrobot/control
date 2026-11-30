@@ -1,6 +1,6 @@
 """Robot parameter inspection and hardware build page."""
 
-from ...common import (
+from ..common import (
     json,
     os,
     time,

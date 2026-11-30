@@ -239,9 +239,9 @@ class MainWindow(QMainWindow):
                 rviz_text = "RViz: STOP FAILED — " + ", ".join(
                     f'{p["name"]} (PID {p["pid"]})' for p in rviz_remaining
                 )
-            shutdown_step(6, rviz_text)
+            shutdown_step(5, rviz_text)
 
-            shutdown_step(7, "[6/8] Stopping ROS 2 nodes and services...")
+            shutdown_step(6, "[6/8] Stopping ROS 2 nodes and services...")
             ros_ok, ros_targets, ros_remaining = stop_process_category("ros")
             if ros_ok:
                 ros_text = (
@@ -252,7 +252,7 @@ class MainWindow(QMainWindow):
                 ros_text = "ROS 2 shutdown incomplete — " + ", ".join(
                     f'{p["name"]} (PID {p["pid"]})' for p in ros_remaining
                 )
-            shutdown_step(8, ros_text)
+            shutdown_step(6, ros_text)
 
             daemon_ok, daemon_text = stop_ros2_daemon()
             history.append(daemon_text)

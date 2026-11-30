@@ -539,13 +539,13 @@ class RobotStatusPage(QWidget):
             summary = (
                 f"MARGIN {float(config['joint_limit_margin']):.4f} rad  |  "
                 f"REPLAN {int(config['limit_replan_attempts'])}  |  "
-                f"POSITION TOL {float(config['position_tolerance']) * 1000.0:.2f} mm  |  "
-                f"ORIENTATION TOL {math.degrees(float(config['orientation_tolerance'])):.2f} deg\n"
+                f"POSITION TOL {float(config['position_tolerance']):.6f} m  |  "
+                f"ORIENTATION TOL {float(config['orientation_tolerance']):.6f} rad\n"
                 f"SERVO {float(config['servo_rate']):.1f} Hz  |  "
                 f"LINEAR GAIN {float(config['servo_linear_gain']):.3f}  |  "
                 f"ANGULAR GAIN {float(config['servo_angular_gain']):.3f}  |  "
-                f"MAX LINEAR {float(config['max_linear_speed']) * 1000.0:.2f} mm/s  |  "
-                f"MAX ANGULAR {math.degrees(float(config['max_angular_speed'])):.2f} deg/s"
+                f"MAX LINEAR {float(config['max_linear_speed']):.6f} m/s  |  "
+                f"MAX ANGULAR {float(config['max_angular_speed']):.6f} rad/s"
             )
             if runtime:
                 self.player_config_summary.setText("PLAYER RUNTIME: " + summary)

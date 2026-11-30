@@ -1,6 +1,6 @@
 """Device discovery and CAN interface configuration page."""
 
-from ...common import (
+from ..common import (
     json,
     os,
     re,

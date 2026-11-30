@@ -161,9 +161,12 @@ class StartupGateDialog(QDialog):
         footer.addWidget(self.cancel_button)
         root.addLayout(footer)
 
+        self._check_success = False
+        self._check_details = []
         self.worker = StartupCheckWorker(self)
         self.worker.progress.connect(self._on_progress)
         self.worker.completed.connect(self._on_completed)
+        self.worker.finished.connect(self._on_worker_finished)
         self.worker.start()
 
     def _on_progress(self, message):
@@ -171,10 +174,15 @@ class StartupGateDialog(QDialog):
         self.log.appendPlainText(message)
 
     def _on_completed(self, success, details):
+        self._check_success = success
+        self._check_details = details
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if success else 0)
-        self.log.appendPlainText("\n".join(details))
-        if success:
+        self.log.appendPlainText("\\n".join(details))
+
+    def _on_worker_finished(self):
+        # The GUI proceeds only after the worker thread has fully exited.
+        if self._check_success:
             self.state_label.setText("SYSTEM READY — ALL ROS 2 / RViz SERVICES STOPPED")
             self.status_hint.setText("CHECK PASSED — STARTING CONTROL STATION")
             self.accept()

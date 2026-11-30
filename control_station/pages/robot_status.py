@@ -338,6 +338,15 @@ class RobotStatusPage(QWidget):
             for col in range(1, 11):
                 self.joint_table.setItem(row, col, QTableWidgetItem("--"))
         joint_panel.add_widget(self.joint_table)
+        joint_time_legend = QLabel(
+            "TIME COLUMNS: DESIRED STAMP = trajectory sample time  |  "
+            "JOINTSTATE STAMP = sensor_msgs/JointState.header.stamp  |  "
+            "SYNC Δt = JOINTSTATE − DESIRED (positive = newer feedback)  |  "
+            "FEEDBACK AGE = sample age"
+        )
+        joint_time_legend.setObjectName("Dim")
+        joint_time_legend.setWordWrap(True)
+        joint_panel.add_widget(joint_time_legend)
         joint_panel.add_widget(self.joint_feedback_source_label)
         live_grid.addWidget(joint_panel, 0, 0)
 
@@ -445,6 +454,14 @@ class RobotStatusPage(QWidget):
         # Keep CSV rows visually uniform; current-waypoint selection is styled separately.
         self.waypoint_table.setAlternatingRowColors(False)
         csv_panel.add_widget(self.waypoint_table)
+        self.waypoint_time_legend = QLabel(
+            "The highlighted waypoint row shows its live DESIRED(t) stamp, "
+            "JointState feedback stamp, signed synchronization delta, and feedback age. "
+            "Other waypoint rows are planned CSV data only."
+        )
+        self.waypoint_time_legend.setObjectName("Dim")
+        self.waypoint_time_legend.setWordWrap(True)
+        csv_panel.add_widget(self.waypoint_time_legend)
         self.csv_summary = QLabel("CSV NOT LOADED")
         self.csv_summary.setObjectName("Dim")
         csv_panel.add_widget(self.csv_summary)
@@ -571,7 +588,8 @@ class RobotStatusPage(QWidget):
         try:
             self._update_config_display(self._read_player_config())
         except Exception as exc:
-            self.config_summary.setText(f"CONFIGURATION ERROR: {exc}")
+            self.config_source_label.setText(f"LOCAL CONFIG ERROR: {exc}")
+            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(100)

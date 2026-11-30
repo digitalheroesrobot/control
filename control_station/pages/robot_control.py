@@ -1309,6 +1309,7 @@ class PlayerConfigDialog(QDialog):
     # UI metadata only. Actual values always come from the JSON file.
     SCALAR_FIELDS = [
         ("joint_limit_margin", "Joint limit margin", 0.0, 0.2, 0.001, " rad", 3),
+        ("joint_limit_tolerance", "Joint limit numeric tolerance", 0.0, 0.001, 0.000000001, " rad", 9),
         ("limit_replan_attempts", "Limit replan attempts", 1, 500, 1, "", 0),
         ("position_tolerance", "Position tolerance", 0.00001, 0.5, 0.001, " m", 3),
         ("orientation_tolerance", "Orientation tolerance", 0.00001, math.pi, 0.01, " rad", 3),

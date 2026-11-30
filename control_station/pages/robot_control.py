@@ -16,6 +16,7 @@ from ..common import (
     QGridLayout,
     QLabel,
     QPushButton,
+    QProgressBar,
     QTabWidget,
     QMessageBox,
     QDoubleSpinBox,
@@ -55,6 +56,11 @@ class RobotControlPage(PlaceholderPage):
         self.csv_process = None
         self.home_process = None
         self._active_csv_mode = None
+        self._startup_indicators = {
+            "sim_process": (self.sim_status, self.sim_startup_bar),
+            "real_process": (self.real_status, self.real_startup_bar),
+            "servo_process": (self.servo_status, self.servo_startup_bar),
+        }
 
         # The selected Python program is independent of the CSV preview table.
         # Keep the historical player as the default for backward compatibility.
@@ -97,6 +103,12 @@ class RobotControlPage(PlaceholderPage):
         self.sim_status = QLabel("STATUS: STANDBY")
         self.sim_status.setObjectName("Dim")
         sim_panel.add_widget(self.sim_status)
+        self.sim_startup_bar = QProgressBar()
+        self.sim_startup_bar.setRange(0, 0)
+        self.sim_startup_bar.setTextVisible(False)
+        self.sim_startup_bar.setMaximumHeight(9)
+        self.sim_startup_bar.hide()
+        sim_panel.add_widget(self.sim_startup_bar)
         grid.addWidget(sim_panel, 0, 0)
 
         real_panel = HUDPanel("REAL ROBOT ENVIRONMENT")
@@ -118,6 +130,12 @@ class RobotControlPage(PlaceholderPage):
         self.real_status = QLabel("STATUS: STANDBY")
         self.real_status.setObjectName("Dim")
         real_panel.add_widget(self.real_status)
+        self.real_startup_bar = QProgressBar()
+        self.real_startup_bar.setRange(0, 0)
+        self.real_startup_bar.setTextVisible(False)
+        self.real_startup_bar.setMaximumHeight(9)
+        self.real_startup_bar.hide()
+        real_panel.add_widget(self.real_startup_bar)
         grid.addWidget(real_panel, 0, 1)
 
         servo_panel = HUDPanel("LEFT ARM SERVO")
@@ -139,6 +157,12 @@ class RobotControlPage(PlaceholderPage):
         self.servo_status = QLabel("STATUS: STANDBY")
         self.servo_status.setObjectName("Dim")
         servo_panel.add_widget(self.servo_status)
+        self.servo_startup_bar = QProgressBar()
+        self.servo_startup_bar.setRange(0, 0)
+        self.servo_startup_bar.setTextVisible(False)
+        self.servo_startup_bar.setMaximumHeight(9)
+        self.servo_startup_bar.hide()
+        servo_panel.add_widget(self.servo_startup_bar)
         grid.addWidget(servo_panel, 0, 2)
 
         csv_panel = HUDPanel("CSV SERVO PLAYER")
@@ -427,6 +451,9 @@ class RobotControlPage(PlaceholderPage):
         process.started.connect(
             lambda attr=process_attribute: self._record_process_group(attr)
         )
+        process.readyReadStandardOutput.connect(
+            lambda attr=process_attribute: self._startup_output_received(attr)
+        )
         process.finished.connect(
             lambda exit_code, exit_status, attr=process_attribute:
                 self._process_finished(attr, exit_code, exit_status)
@@ -472,7 +499,52 @@ class RobotControlPage(PlaceholderPage):
                         f"Could not reset Robot Status for the new CSV session: {exc}",
                         mode_name
                     )
-        status_label.setText("STATUS: OPENING TERMINAL...")
+        if process_attribute in self._startup_indicators:
+            self._show_startup_indicator(process_attribute)
+        else:
+            status_label.setText("STATUS: OPENING TERMINAL...")
+
+    def _show_startup_indicator(self, process_attribute):
+        status_label, progress = self._startup_indicators[process_attribute]
+        progress.show()
+        status_label.setText("STATUS: STARTING — ROS 2 / RVIZ INITIALIZING...")
+        status_label.setStyleSheet(f"color: {COLORS['yellow']}; font-weight: bold;")
+        # A visible indeterminate bar immediately acknowledges the click.
+        # After 20 s it changes to a truthful process-active message; it never
+        # claims RViz/MoveIt is ready merely because QProcess has started.
+        QTimer.singleShot(
+            20000,
+            lambda attr=process_attribute: self._startup_wait_elapsed(attr)
+        )
+
+    def _startup_output_received(self, process_attribute):
+        if process_attribute not in self._startup_indicators:
+            return
+        status_label, progress = self._startup_indicators[process_attribute]
+        if progress.isVisible():
+            status_label.setText(
+                "STATUS: INITIALIZING — LAUNCH OUTPUT RECEIVED; CHECK TERMINAL"
+            )
+
+    def _startup_wait_elapsed(self, process_attribute):
+        if process_attribute not in self._startup_indicators:
+            return
+        status_label, progress = self._startup_indicators[process_attribute]
+        process = getattr(self, process_attribute, None)
+        if progress.isVisible() and self._process_is_active(process):
+            progress.hide()
+            status_label.setText(
+                "STATUS: PROCESS ACTIVE — VERIFY ROS 2 / RVIZ READINESS IN TERMINAL"
+            )
+            status_label.setStyleSheet(f"color: {COLORS['orange']};")
+
+    def _hide_startup_indicator(self, process_attribute):
+        item = self._startup_indicators.get(process_attribute)
+        if item is None:
+            return
+        status_label, progress = item
+        progress.hide()
+        status_label.setStyleSheet("")
 
     @staticmethod
     def _process_is_active(process):
@@ -758,6 +830,7 @@ class RobotControlPage(PlaceholderPage):
         self.write_terminal(f"[{mode_name}] Shutdown sequence complete.")
 
     def _process_finished(self, process_attribute, exit_code, exit_status):
+        self._hide_startup_indicator(process_attribute)
         status_label, mode_name = self._process_info(process_attribute)
         pgid = self._read_process_group(process_attribute) or self._process_groups.get(process_attribute)
 
@@ -817,6 +890,7 @@ class RobotControlPage(PlaceholderPage):
         )
 
     def _process_error(self, process_attribute, error):
+        self._hide_startup_indicator(process_attribute)
         status_label, mode_name = self._process_info(process_attribute)
         self.write_terminal(f"EXTERNAL TERMINAL PROCESS ERROR: {error}.", mode_name)
         pgid = self._read_process_group(process_attribute)

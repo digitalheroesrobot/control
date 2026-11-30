@@ -1,6 +1,6 @@
 """Non-blocking startup verification HUD for ROS 2 and RViz."""
 
-from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtCore import QThread, Signal, Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog, QFrame, QHBoxLayout, QLabel, QPlainTextEdit,
     QProgressBar, QPushButton, QVBoxLayout,
@@ -185,7 +185,7 @@ class StartupGateDialog(QDialog):
         if self._check_success:
             self.state_label.setText("SYSTEM READY — ALL ROS 2 / RViz SERVICES STOPPED")
             self.status_hint.setText("CHECK PASSED — STARTING CONTROL STATION")
-            self.accept()
+            QTimer.singleShot(1200, self.accept)
             return
 
         self.state_label.setText("SYSTEM CHECK INCOMPLETE — USER DECISION REQUIRED")

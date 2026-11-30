@@ -56,11 +56,7 @@ class RobotControlPage(PlaceholderPage):
         self.csv_process = None
         self.home_process = None
         self._active_csv_mode = None
-        self._startup_indicators = {
-            "sim_process": (self.sim_status, self.sim_startup_bar),
-            "real_process": (self.real_status, self.real_startup_bar),
-            "servo_process": (self.servo_status, self.servo_startup_bar),
-        }
+
 
         # The selected Python program is independent of the CSV preview table.
         # Keep the historical player as the default for backward compatibility.
@@ -164,6 +160,12 @@ class RobotControlPage(PlaceholderPage):
         self.servo_startup_bar.hide()
         servo_panel.add_widget(self.servo_startup_bar)
         grid.addWidget(servo_panel, 0, 2)
+
+        self._startup_indicators = {
+            "sim_process": (self.sim_status, self.sim_startup_bar),
+            "real_process": (self.real_status, self.real_startup_bar),
+            "servo_process": (self.servo_status, self.servo_startup_bar),
+        }
 
         csv_panel = HUDPanel("CSV SERVO PLAYER")
         csv_description = QLabel(

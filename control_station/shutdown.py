@@ -32,7 +32,7 @@ def _process_snapshot():
         except OSError:
             continue
         try:
-            cmd = (entry / "cmdline").read_bytes().replace(b"\\0", b" ").decode(
+            cmd = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(
                 "utf-8", errors="replace"
             ).strip()
             comm = (entry / "comm").read_text(encoding="utf-8").strip()

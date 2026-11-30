@@ -259,8 +259,27 @@ class RobotControlPage(PlaceholderPage):
         if process is not None and process.state() != QProcess.ProcessState.NotRunning:
             pid = int(process.processId())
             if pid > 1:
-                self._process_groups[process_attribute] = pid
-                return pid
+                try:
+                    pgid = os.getpgid(pid)
+                except (ProcessLookupError, PermissionError, OSError):
+                    return self._process_groups.get(process_attribute)
+                # The launcher is required to make its own PID the process
+                # group ID. Never signal an inherited/shared process group.
+                if pgid != pid:
+                    self.write_terminal(
+                        f"[{process_attribute}] PROCESS IS NOT IN ITS PRIVATE GROUP "
+                        f"(PID={pid}, PGID={pgid}); refusing group registration."
+                    )
+                    return self._process_groups.get(process_attribute)
+                for other_attr, other_pgid in self._process_groups.items():
+                    if other_attr != process_attribute and other_pgid == pgid:
+                        self.write_terminal(
+                            f"[{process_attribute}] PGID COLLISION with {other_attr}; "
+                            "refusing to register or signal this group."
+                        )
+                        return None
+                self._process_groups[process_attribute] = pgid
+                return pgid
         return self._process_groups.get(process_attribute)
 
     def _record_process_group(self, process_attribute):
@@ -376,7 +395,20 @@ class RobotControlPage(PlaceholderPage):
 
         setattr(self, process_attribute, process)
         self.write_terminal(f"Started {mode_name} inside the integrated terminal.")
-        process.start("setsid", ["bash", "-lc", command])
+        # Do not rely on util-linux setsid: it may fork when its caller is
+        # already a process-group leader, leaving QProcess tracking the wrong
+        # PID. The Python bootstrap creates a private PGID equal to its own PID
+        # and execs bash without changing PID. Therefore QProcess PID == PGID
+        # for the complete lifetime of this launch (including ROS/RViz children).
+        process_group_bootstrap = (
+            "import os, sys; "
+            "os.setpgid(0, 0); "
+            "os.execvpe('bash', ['bash', '-lc', sys.argv[1]], os.environ)"
+        )
+        process.start(
+            sys.executable,
+            ["-c", process_group_bootstrap, command]
+        )
         self._set_launch_button_state(process_attribute, True)
         self._refresh_csv_prerequisites()
         if process_attribute == "csv_process":

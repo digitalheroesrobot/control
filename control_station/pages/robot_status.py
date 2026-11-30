@@ -661,7 +661,8 @@ class RobotStatusPage(QWidget):
             "servo_log_period", "command_tf_cache_period", "max_feedback_age",
         )
         nonnegative = (
-            "joint_limit_margin", "servo_linear_gain", "servo_angular_gain"
+            "joint_limit_margin", "joint_limit_tolerance",
+            "servo_linear_gain", "servo_angular_gain"
         )
         for key in positive + nonnegative:
             value = float(config[key])

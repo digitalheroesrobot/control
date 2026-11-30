@@ -1,7 +1,32 @@
 """Device discovery and CAN interface configuration page."""
-# ruff: noqa: F403, F405
 
-from ..common import *
+from ...common import (
+    json,
+    os,
+    re,
+    shlex,
+    signal,
+    shutil,
+    subprocess,
+    sys,
+    Path,
+    QScrollArea,
+    QTimer,
+    QProcess,
+    QWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QGridLayout,
+    QFrame,
+    QLabel,
+    QPushButton,
+    QMessageBox,
+    COLORS,
+    HUDPanel,
+    EmbeddedTerminal,
+    start_embedded_command,
+    stop_terminal_process_group,
+)
 
 # PAGE 01 - DEVICE CONNECTION
 # ============================================================

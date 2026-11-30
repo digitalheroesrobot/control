@@ -1570,17 +1570,38 @@ class RobotControlPage(PlaceholderPage):
             self._process_is_active(self.sim_process)
             and "sim_process" not in self._stopping
         )
+        real_ready = (
+            self._process_is_active(self.real_process)
+            and "real_process" not in self._stopping
+        )
         servo_ready = (
             self._process_is_active(self.servo_process)
             and "servo_process" not in self._stopping
         )
+        home_active = (
+            self._process_is_active(self.home_process)
+            or "home_process" in self._stopping
+        )
+
         self.sim_button.setEnabled("sim_process" not in self._stopping)
         self.servo_button.setEnabled("servo_process" not in self._stopping)
         self.real_button.setEnabled("real_process" not in self._stopping)
         self.home_button.setEnabled("home_process" not in self._stopping)
-        can_start_csv = sim_ready and servo_ready
-        self.csv_dry_button.setEnabled(can_start_csv)
-        self.csv_execute_button.setEnabled(can_start_csv)
+
+        # Simulation and real robot execution use separate prerequisites.
+        can_start_dry_run = (
+            sim_ready and servo_ready
+            and not real_ready
+            and not home_active
+        )
+        can_execute_robot = (
+            (real_ready or sim_ready)
+            and servo_ready
+            and not home_active
+        )
+
+        self.csv_dry_button.setEnabled(can_start_dry_run)
+        self.csv_execute_button.setEnabled(can_execute_robot)
         self.csv_stop_button.setEnabled(False)
         self.csv_stop_button.setText("STOP & HOLD")
 
@@ -3004,12 +3025,12 @@ class RobotStatusPage(QWidget):
             for item in fault.get("joints") or []:
                 joint = str(item.get("joint") or "UNKNOWN JOINT")
                 critical.append(
-                    f"{joint}: planned [{self._fmt(item.get('trajectory_min_rad'), 5)}, "
-                    f"{self._fmt(item.get('trajectory_max_rad'), 5)}] rad; "
-                    f"allowed [{self._fmt(item.get('allowed_lower_rad'), 5)}, "
-                    f"{self._fmt(item.get('allowed_upper_rad'), 5)}] rad; "
-                    f"excess low={self._fmt(item.get('lower_excess_rad'), 5)} rad, "
-                    f"high={self._fmt(item.get('upper_excess_rad'), 5)} rad."
+                    f"{joint}: planned [{self._fmt(item.get('trajectory_min_rad'), 3)}, "
+                    f"{self._fmt(item.get('trajectory_max_rad'), 3)}] rad; "
+                    f"allowed [{self._fmt(item.get('allowed_lower_rad'), 3)}, "
+                    f"{self._fmt(item.get('allowed_upper_rad'), 3)}] rad; "
+                    f"excess low={self._fmt(item.get('lower_excess_rad'), 3)} rad, "
+                    f"high={self._fmt(item.get('upper_excess_rad'), 3)} rad."
                 )
             pe = data.get("position_error_m")
             oe = data.get("orientation_error_rad")
@@ -3023,7 +3044,7 @@ class RobotStatusPage(QWidget):
             critical.append(
                 "MEASURED JOINTS AT FAILURE: "
                 + ", ".join(
-                    f"J{i + 1}={self._fmt(actual_joints.get(name), 5)} rad"
+                    f"J{i + 1}={self._fmt(actual_joints.get(name), 3)} rad"
                     for i, name in enumerate(self.JOINT_NAMES)
                 )
             )
@@ -3044,15 +3065,15 @@ class RobotStatusPage(QWidget):
             elif state.get("actual_within_safe_range") is False:
                 warnings.append(
                     f"{label}: actual {actual:.4f} rad is outside configured SAFE range "
-                    f"[{self._fmt(safe_low, 4)}, {self._fmt(safe_high, 4)}] rad."
+                    f"[{self._fmt(safe_low, 3)}, {self._fmt(safe_high, 3)}] rad."
                 )
             if (
                 (tmin is not None and safe_low is not None and tmin < safe_low - 1e-6)
                 or (tmax is not None and safe_high is not None and tmax > safe_high + 1e-6)
             ):
                 critical.append(
-                    f"{label}: planned trajectory [{self._fmt(tmin, 4)}, {self._fmt(tmax, 4)}] rad "
-                    f"exceeds safe range [{self._fmt(safe_low, 4)}, {self._fmt(safe_high, 4)}] rad. "
+                    f"{label}: planned trajectory [{self._fmt(tmin, 3)}, {self._fmt(tmax, 3)}] rad "
+                    f"exceeds safe range [{self._fmt(safe_low, 3)}, {self._fmt(safe_high, 3)}] rad. "
                     "Do not execute until the trajectory or limits are corrected."
                 )
 
@@ -3120,7 +3141,7 @@ class RobotStatusPage(QWidget):
         item.setText(str(value))
 
     @staticmethod
-    def _fmt(value, digits=5):
+    def _fmt(value, digits=3):
         if value is None:
             return "--"
         try:
@@ -3511,15 +3532,15 @@ class RobotStatusPage(QWidget):
             safe_high = state.get("safe_upper_rad")
 
             # Signed tracking error is PLAN - ACTUAL, in radians.
-            self._set_cell(self.joint_table, row, 1, self._fmt(planned, 5))
-            self._set_cell(self.joint_table, row, 2, self._fmt(actual, 5))
-            self._set_cell(self.joint_table, row, 3, self._fmt(error, 5))
+            self._set_cell(self.joint_table, row, 1, self._fmt(planned, 3))
+            self._set_cell(self.joint_table, row, 2, self._fmt(actual, 3))
+            self._set_cell(self.joint_table, row, 3, self._fmt(error, 3))
             safe_text = (
-                f"[{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}]"
+                f"[{self._fmt(safe_low, 3)}, {self._fmt(safe_high, 3)}]"
                 if safe_low is not None and safe_high is not None else "--"
             )
             physical_text = (
-                f"[{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}]"
+                f"[{self._fmt(physical_low, 3)}, {self._fmt(physical_high, 3)}]"
                 if physical_low is not None and physical_high is not None else "--"
             )
             self._set_cell(self.joint_table, row, 4, safe_text)
@@ -3594,15 +3615,15 @@ class RobotStatusPage(QWidget):
             tooltip = (
                 f"Joint: {name}\n"
                 f"SAFE range (physical limits adjusted by configured margin): "
-                f"[{self._fmt(safe_low, 5)}, {self._fmt(safe_high, 5)}] rad\n"
-                f"PHYSICAL range: [{self._fmt(physical_low, 5)}, {self._fmt(physical_high, 5)}] rad\n"
+                f"[{self._fmt(safe_low, 3)}, {self._fmt(safe_high, 3)}] rad\n"
+                f"PHYSICAL range: [{self._fmt(physical_low, 3)}, {self._fmt(physical_high, 3)}] rad\n"
                 f"Plan endpoint: {self._fmt(planned, 5)} rad\n"
-                f"Plan trajectory min/max: {self._fmt(trajectory_min, 5)} / {self._fmt(trajectory_max, 5)} rad\n"
-                f"PLAN LIMIT EXCESS: {self._fmt(plan_excess, 6)} rad\n"
-                f"ACTUAL LIMIT EXCESS: {self._fmt(actual_excess, 6)} rad\n"
-                f"Actual: {self._fmt(actual, 5)} rad\n"
+                f"Plan trajectory min/max: {self._fmt(trajectory_min, 3)} / {self._fmt(trajectory_max, 3)} rad\n"
+                f"PLAN LIMIT EXCESS: {self._fmt(plan_excess, 3)} rad\n"
+                f"ACTUAL LIMIT EXCESS: {self._fmt(actual_excess, 3)} rad\n"
+                f"Actual: {self._fmt(actual, 3)} rad\n"
                 f"Feedback topic: /joint_states; age: {age_text}; freshness: {freshness_text}; publishers: {publisher_text}\n"
-                f"Error (PLAN - ACTUAL): {self._fmt(error, 5)} rad"
+                f"Error (PLAN - ACTUAL): {self._fmt(error, 3)} rad"
             )
             for column in range(self.joint_table.columnCount()):
                 item = self.joint_table.item(row, column)
@@ -3649,7 +3670,7 @@ class RobotStatusPage(QWidget):
                     if isinstance(position_errors, list) and len(position_errors) == 3
                     else (av - tv if tv is not None and av is not None else None)
                 )
-                err_text = self._fmt(error * 1000.0 if error is not None else None, 2)
+                err_text = self._fmt(error * 1 if error is not None else None, 0)
                 if error is not None:
                     err_text += " mm"
                     if abs(error) > position_tolerance:
@@ -3660,9 +3681,9 @@ class RobotStatusPage(QWidget):
                     if isinstance(quaternion_errors, list) and len(quaternion_errors) == 4
                     else None
                 )
-                err_text = self._fmt(qerror, 6)
-            self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 6))
-            self._set_cell(self.tcp_table, row, 2, self._fmt(av, 6))
+                err_text = self._fmt(qerror, 1)
+            self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 3))
+            self._set_cell(self.tcp_table, row, 2, self._fmt(av, 3))
             self._set_cell(self.tcp_table, row, 3, err_text)
 
         # Position tolerance is checked per axis; blink only the worst XYZ component.
@@ -3704,8 +3725,8 @@ class RobotStatusPage(QWidget):
         pe = data.get("position_error_m")
         oe = data.get("orientation_error_rad")
         self.tcp_error_summary.setText(
-            f"POSITION ERROR: {self._fmt(pe * 1000.0 if pe is not None else None, 2)} mm"
-            f"  |  ORIENTATION ERROR: {self._fmt(math.degrees(oe) if oe is not None else None, 3)} deg"
+            f"POSITION ERROR: {self._fmt(pe * 1000.0 if pe is not None else None, 0)} mm"
+            f"  |  ORIENTATION ERROR: {self._fmt(math.degrees(oe) if oe is not None else None, 1)} deg"
         )
 
         current_linear = data.get("linear_correction_mps")
@@ -3814,9 +3835,9 @@ class RobotStatusPage(QWidget):
                 if after is not None: after_text += " mm"
                 if delta is not None: delta_text += " mm"
             else:
-                before_text = self._fmt(before, 6)
-                after_text = self._fmt(after, 6)
-                delta_text = self._fmt(delta, 6)
+                before_text = self._fmt(before, 3)
+                after_text = self._fmt(after, 3)
+                delta_text = self._fmt(delta, 3)
             self._set_cell(self.servo_result_table, row, 1, before_text)
             self._set_cell(self.servo_result_table, row, 2, after_text)
             self._set_cell(self.servo_result_table, row, 3, delta_text)
@@ -3853,12 +3874,12 @@ class RobotStatusPage(QWidget):
             for item in fault.get("joints") or []:
                 name = str(item.get("joint") or "UNKNOWN")
                 details.append(
-                    f"{name}: PLAN [{self._fmt(item.get('trajectory_min_rad'), 5)}, "
-                    f"{self._fmt(item.get('trajectory_max_rad'), 5)}] rad | "
-                    f"ALLOWED [{self._fmt(item.get('allowed_lower_rad'), 5)}, "
-                    f"{self._fmt(item.get('allowed_upper_rad'), 5)}] rad | "
-                    f"EXCESS LOW/HIGH [{self._fmt(item.get('lower_excess_rad'), 5)}, "
-                    f"{self._fmt(item.get('upper_excess_rad'), 5)}] rad"
+                    f"{name}: PLAN [{self._fmt(item.get('trajectory_min_rad'), 3)}, "
+                    f"{self._fmt(item.get('trajectory_max_rad'), 3)}] rad | "
+                    f"ALLOWED [{self._fmt(item.get('allowed_lower_rad'), 3)}, "
+                    f"{self._fmt(item.get('allowed_upper_rad'), 3)}] rad | "
+                    f"EXCESS LOW/HIGH [{self._fmt(item.get('lower_excess_rad'), 3)}, "
+                    f"{self._fmt(item.get('upper_excess_rad'), 3)}] rad"
                 )
             details.append(
                 "TCP AT FAILURE: TARGET="

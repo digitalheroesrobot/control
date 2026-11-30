@@ -254,12 +254,14 @@ class MainWindow(QMainWindow):
                 )
             shutdown_step(6, ros_text)
 
+            shutdown_step(7, "[7/8] Stopping ROS 2 CLI daemon...")
             daemon_ok, daemon_text = stop_ros2_daemon()
             history.append(daemon_text)
             progress.setLabelText("\n".join(history))
             QApplication.processEvents()
             self.write_log(daemon_text)
 
+            shutdown_step(8, "[8/8] Verifying that no ROS 2 or RViz process remains...")
             verified, remaining = verify_ros_rviz_stopped()
             if not (rviz_ok and ros_ok and daemon_ok and verified):
                 detail = "\n".join(remaining) if remaining else daemon_text

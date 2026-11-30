@@ -1315,9 +1315,23 @@ class PlayerConfigDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self.confirm_save)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+
+    def confirm_save(self):
+        answer = QMessageBox.question(
+            self,
+            "Confirm Player Configuration Changes",
+            "You are about to save these Player settings to the JSON configuration file.\\n\\n"
+            "Incorrect values can change robot motion, speed, tolerance, or joint-limit "
+            "behavior on the next launch.\\n\\n"
+            "Have you checked every value and do you want to save these changes?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.accept()
 
     def get_config(self):
         result = {}

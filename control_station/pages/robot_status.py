@@ -121,16 +121,12 @@ class RobotStatusPage(QWidget):
         metric_grid.setHorizontalSpacing(8)
         metric_grid.setVerticalSpacing(8)
         self.config_metric_labels = {}
+        # Derive every HUD metric from the same field metadata used by the
+        # configuration editor: one source of truth, no duplicated key list.
         metric_specs = [
-            ("joint_limit_margin", "JOINT MARGIN", "rad", 3),
-            ("limit_replan_attempts", "REPLAN LIMIT", "", 0),
-            ("position_tolerance", "POSITION TOL", "m", 3),
-            ("orientation_tolerance", "ORIENTATION TOL", "rad", 3),
-            ("servo_rate", "SERVO RATE", "Hz", 1),
-            ("servo_linear_gain", "LINEAR GAIN", "", 3),
-            ("servo_angular_gain", "ANGULAR GAIN", "", 3),
-            ("max_linear_speed", "MAX LINEAR", "m/s", 3),
-            ("max_angular_speed", "MAX ANGULAR", "rad/s", 3),
+            (key, title.upper(), suffix.strip(), decimals)
+            for key, title, _minimum, _maximum, _step, suffix, decimals
+            in PlayerConfigDialog.SCALAR_FIELDS
         ]
         for index, (key, title, unit, digits) in enumerate(metric_specs):
             card = QFrame()
@@ -152,6 +148,14 @@ class RobotStatusPage(QWidget):
             self.config_metric_labels[key] = (value_label, digits)
         config_panel.add_layout(metric_grid)
 
+        detour_title = QLabel("LIMIT DETOUR DISTANCES  /  m")
+        detour_title.setObjectName("Section")
+        config_panel.add_widget(detour_title)
+        self.config_detour_label = QLabel("--")
+        self.config_detour_label.setObjectName("Value")
+        self.config_detour_label.setWordWrap(True)
+        config_panel.add_widget(self.config_detour_label)
+
         limits_title = QLabel("JOINT POSITION LIMITS  /  rad")
         limits_title.setObjectName("Section")
         config_panel.add_widget(limits_title)
@@ -169,8 +173,12 @@ class RobotStatusPage(QWidget):
             limits_grid.addWidget(range_label, row, 1)
             self.config_joint_limit_labels[f"openarmx_left_joint{row + 1}"] = range_label
         config_panel.add_layout(limits_grid)
-        sidebar_layout.addWidget(config_panel)
-        sidebar_layout.addStretch(1)
+        config_scroll = QScrollArea()
+        config_scroll.setWidgetResizable(True)
+        config_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        config_scroll.setWidget(config_panel)
+        sidebar_layout.addWidget(config_scroll, 1)
+        sidebar_layout.addStretch(0)
         splitter.addWidget(self.config_sidebar)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
@@ -709,6 +717,10 @@ class RobotStatusPage(QWidget):
                 value = config[key]
                 label.setText(str(int(value)) if key == "limit_replan_attempts" else f"{float(value):.{digits}f}")
 
+            detours = config.get("limit_detour_distances") or []
+            self.config_detour_label.setText(
+                "   /   ".join(f"{float(value):.3f}" for value in detours) if detours else "--"
+            )
             limits = config.get("joint_limits") or {}
             for joint_name, label in self.config_joint_limit_labels.items():
                 bounds = limits.get(joint_name)

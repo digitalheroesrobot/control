@@ -25,6 +25,13 @@ def _process_snapshot():
         if not _is_ros_or_rviz_process(pid, protected):
             continue
         try:
+            stat = (entry / "stat").read_text(encoding="utf-8")
+            state = stat[stat.rfind(")") + 2:][:1]
+            if state == "Z":  # A zombie has exited and cannot provide ROS services.
+                continue
+        except OSError:
+            continue
+        try:
             cmd = (entry / "cmdline").read_bytes().replace(b"\\0", b" ").decode(
                 "utf-8", errors="replace"
             ).strip()
@@ -44,6 +51,9 @@ def _process_snapshot():
 
 def _alive(pid):
     try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        if stat[stat.rfind(")") + 2:][:1] == "Z":
+            return False
         os.kill(pid, 0)
         return True
     except ProcessLookupError:

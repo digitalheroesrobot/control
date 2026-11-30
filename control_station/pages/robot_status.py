@@ -36,7 +36,7 @@ from ..common import (
     COLORS,
     HUDPanel,
 )
-from PySide6.QtWidgets import QSplitter, QToolButton
+from PySide6.QtWidgets import QSplitter, QToolButton, QGridLayout
 from .robot_control import PlayerConfigDialog
 
 # PAGE 03 - ROBOT STATUS
@@ -111,19 +111,64 @@ class RobotStatusPage(QWidget):
         sidebar_layout = QVBoxLayout(self.config_sidebar)
         sidebar_layout.setContentsMargins(8, 12, 8, 12)
         sidebar_layout.setSpacing(10)
-        config_panel = HUDPanel("CSV SERVO PLAYER CONFIGURATION")
-        self.config_path_label = QLabel(f"CONFIG FILE: {self.config_path}")
-        self.config_path_label.setObjectName("Dim")
-        self.config_path_label.setWordWrap(True)
-        config_panel.add_widget(self.config_path_label)
-        self.config_summary = QLabel("CONFIGURATION: WAITING FOR PLAYER TELEMETRY")
-        self.config_summary.setWordWrap(True)
-        self.config_summary.setObjectName("Value")
-        config_panel.add_widget(self.config_summary)
-        self.player_config_summary = QLabel("PLAYER RUNTIME CONFIG: WAITING FOR TELEMETRY")
-        self.player_config_summary.setWordWrap(True)
-        self.player_config_summary.setObjectName("Dim")
-        config_panel.add_widget(self.player_config_summary)
+        config_panel = HUDPanel("PLAYER CONFIGURATION  /  LIVE HUD")
+        self.config_source_label = QLabel("SOURCE: LOCAL JSON CONFIG")
+        self.config_source_label.setObjectName("HealthUnknown")
+        config_panel.add_widget(self.config_source_label)
+
+        metric_grid = QGridLayout()
+        metric_grid.setContentsMargins(0, 4, 0, 4)
+        metric_grid.setHorizontalSpacing(8)
+        metric_grid.setVerticalSpacing(8)
+        self.config_metric_labels = {}
+        metric_specs = [
+            ("joint_limit_margin", "JOINT MARGIN", "rad", 3),
+            ("limit_replan_attempts", "REPLAN LIMIT", "", 0),
+            ("position_tolerance", "POSITION TOL", "m", 3),
+            ("orientation_tolerance", "ORIENTATION TOL", "rad", 3),
+            ("servo_rate", "SERVO RATE", "Hz", 1),
+            ("servo_linear_gain", "LINEAR GAIN", "", 3),
+            ("servo_angular_gain", "ANGULAR GAIN", "", 3),
+            ("max_linear_speed", "MAX LINEAR", "m/s", 3),
+            ("max_angular_speed", "MAX ANGULAR", "rad/s", 3),
+        ]
+        for index, (key, title, unit, digits) in enumerate(metric_specs):
+            card = QFrame()
+            card.setObjectName("SubPanel")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(8, 7, 8, 7)
+            card_layout.setSpacing(2)
+            title_label = QLabel(title)
+            title_label.setObjectName("Dim")
+            value_label = QLabel("--")
+            value_label.setObjectName("Value")
+            value_label.setMinimumHeight(26)
+            unit_label = QLabel(unit or " ")
+            unit_label.setObjectName("Dim")
+            card_layout.addWidget(title_label)
+            card_layout.addWidget(value_label)
+            card_layout.addWidget(unit_label)
+            metric_grid.addWidget(card, index // 2, index % 2)
+            self.config_metric_labels[key] = (value_label, digits)
+        config_panel.add_layout(metric_grid)
+
+        limits_title = QLabel("JOINT POSITION LIMITS  /  rad")
+        limits_title.setObjectName("Section")
+        config_panel.add_widget(limits_title)
+        self.config_joint_limit_labels = {}
+        limits_grid = QGridLayout()
+        limits_grid.setContentsMargins(0, 0, 0, 0)
+        limits_grid.setHorizontalSpacing(8)
+        limits_grid.setVerticalSpacing(3)
+        for row in range(7):
+            joint_label = QLabel(f"J{row + 1}")
+            joint_label.setObjectName("Dim")
+            range_label = QLabel("--  TO  --")
+            range_label.setObjectName("Value")
+            limits_grid.addWidget(joint_label, row, 0)
+            limits_grid.addWidget(range_label, row, 1)
+            self.config_joint_limit_labels[f"openarmx_left_joint{row + 1}"] = range_label
+        config_panel.add_layout(limits_grid)
         sidebar_layout.addWidget(config_panel)
         sidebar_layout.addStretch(1)
         splitter.addWidget(self.config_sidebar)
@@ -264,11 +309,13 @@ class RobotStatusPage(QWidget):
         joint_panel = HUDPanel(
             "LEFT ARM JOINT FEEDBACK / RAD  |  SAFE RANGE INCLUDES CONFIGURED MARGIN"
         )
-        self.joint_table = QTableWidget(7, 7)
+        self.joint_table = QTableWidget(7, 11)
         self.joint_table.setHorizontalHeaderLabels(
             ["JOINT", "DESIRED(t) / rad", "ACTUAL / rad",
              "TRACKING ERROR / rad", "GOAL ERROR / rad",
-             "SAFE RANGE / rad", "PHYSICAL RANGE / rad"]
+             "SAFE RANGE / rad", "PHYSICAL RANGE / rad",
+             "DESIRED STAMP / s", "JOINTSTATE STAMP / s",
+             "SYNC Δt / s", "FEEDBACK AGE / s"]
         )
         self._configure_table(self.joint_table)
         self.joint_table.setMinimumHeight(300)
@@ -288,7 +335,7 @@ class RobotStatusPage(QWidget):
         self.joint_feedback_source_label.setWordWrap(True)
         for row, name in enumerate(self.JOINT_NAMES):
             self.joint_table.setItem(row, 0, QTableWidgetItem(name.replace("openarmx_left_joint", "J")))
-            for col in range(1, 7):
+            for col in range(1, 11):
                 self.joint_table.setItem(row, col, QTableWidgetItem("--"))
         joint_panel.add_widget(self.joint_table)
         joint_panel.add_widget(self.joint_feedback_source_label)
@@ -384,9 +431,11 @@ class RobotStatusPage(QWidget):
         file_row.addWidget(self.load_csv_button)
         csv_panel.add_layout(file_row)
 
-        self.waypoint_table = QTableWidget(0, 10)
+        self.waypoint_table = QTableWidget(0, 14)
         self.waypoint_table.setHorizontalHeaderLabels(
-            ["#", "GROUP", "t", "x", "y", "z", "qx", "qy", "qz", "qw"]
+            ["#", "GROUP", "CSV t / s", "x / m", "y / m", "z / m",
+             "qx", "qy", "qz", "qw", "DESIRED STAMP / s",
+             "JOINTSTATE STAMP / s", "SYNC Δt / s", "FEEDBACK AGE / s"]
         )
         self._configure_table(self.waypoint_table)
         self.waypoint_table.setMinimumHeight(340)

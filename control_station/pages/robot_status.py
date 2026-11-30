@@ -752,7 +752,10 @@ class RobotStatusPage(QWidget):
             "orientation_tolerance_rad", config.get("orientation_tolerance")
         )
 
-        evidence = []
+        evidence = [
+            f"PLAYER STAGE: {stage}; SERVO STATUS: "
+            f"{data.get('servo_status') if data.get('servo_status') is not None else 'NOT RECEIVED'}."
+        ]
         severity = "UNKNOWN"
         headline = "CAUSE NOT CONFIRMED — MORE EXECUTION EVIDENCE REQUIRED"
 
@@ -884,6 +887,11 @@ class RobotStatusPage(QWidget):
             evidence.append(
                 "No confirmed joint-limit or TCP-tolerance trigger was found in the received telemetry."
             )
+            if data.get("servo_status") is not None and int(data.get("servo_status")) != 0:
+                evidence.append(
+                    f"MoveIt Servo reported non-zero status {data.get('servo_status')}; "
+                    "this is a fault indicator, not sufficient by itself to identify the stop cause."
+                )
 
         if not evidence:
             if stage in ("WAYPOINT_COMPLETE", "COMPLETED", "DONE"):

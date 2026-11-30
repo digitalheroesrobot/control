@@ -2149,10 +2149,11 @@ class RobotStatusPage(QWidget):
         # authoritative even when the player groups non-contiguous IDs.
         csv_line = int(data.get("csv_line") or 0)
         row_index = csv_line - 2 if csv_line >= 2 else -1
-        for waypoint_row in range(self.waypoint_table.rowCount()):
-            for column in range(10, 14):
-                self._set_cell(self.waypoint_table, waypoint_row, column, "--")
         if 0 <= row_index < self.waypoint_table.rowCount():
+            previous_row = self.last_followed_waypoint_row
+            if previous_row != row_index and 0 <= previous_row < self.waypoint_table.rowCount():
+                for column in range(10, 14):
+                    self._set_cell(self.waypoint_table, previous_row, column, "--")
             self._set_cell(self.waypoint_table, row_index, 10, self._fmt(desired_stamp, 3))
             self._set_cell(self.waypoint_table, row_index, 11, self._fmt(joint_stamp, 3))
             self._set_cell(self.waypoint_table, row_index, 12, self._fmt(joint_desired_delta, 3))
@@ -2164,6 +2165,10 @@ class RobotStatusPage(QWidget):
                 max(0, row_index - 4)
             )
             self.last_followed_waypoint_row = row_index
+        elif 0 <= self.last_followed_waypoint_row < self.waypoint_table.rowCount():
+            for column in range(10, 14):
+                self._set_cell(self.waypoint_table, self.last_followed_waypoint_row, column, "--")
+            self.last_followed_waypoint_row = -1
 
     def show_fault_history(self):
         path = self.FAULT_HISTORY_PATH

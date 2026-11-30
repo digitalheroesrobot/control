@@ -1168,7 +1168,7 @@ class PlayerConfigDialog(QDialog):
         ("max_angular_speed", "Maximum angular speed", 0.0001, 10.0, 0.001, " rad/s", 3),
         ("cartesian_max_step", "Cartesian max step", 0.00001, 0.1, 0.0001, " m", 3),
         ("cartesian_min_fraction", "Cartesian min fraction", 0.00001, 1.0, 0.001, "", 3),
-        ("max_csv_jump", "Maximum CSV jump", 0.00001, 10.0, 0.001, " rad", 3),
+        ("max_csv_jump", "Maximum CSV jump", 0.00001, 10.0, 0.001, " m", 3),
         ("max_correction_time", "Maximum correction time", 0.001, 120.0, 0.1, " s", 3),
         ("max_linear_acceleration", "Maximum linear acceleration", 0.00001, 10.0, 0.001, " m/s²", 3),
         ("max_angular_acceleration", "Maximum angular acceleration", 0.00001, 50.0, 0.01, " rad/s²", 3),
@@ -1254,6 +1254,8 @@ class PlayerConfigDialog(QDialog):
                 float(self.limit_widgets[(name, 1)].value()),
                 float(self.limit_widgets[(name, 2)].value()),
             ]
+        # Preserve the JSON list-valued detour setting when saving the dialog.
+        result["limit_detour_distances"] = list(self.limit_detour_distances)
         return result
 
 

@@ -4,7 +4,7 @@ import sys
 
 from PySide6.QtWidgets import QApplication
 
-from .common import STYLE
+from .common import STYLE, cleanup_all_ros_rviz_processes
 from .window import MainWindow
 
 

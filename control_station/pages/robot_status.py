@@ -131,6 +131,18 @@ class RobotStatusPage(QWidget):
         alert_panel.add_widget(self.health_banner)
         alert_panel.add_widget(self.health_details)
         layout.addWidget(alert_panel)
+
+        analysis_panel = HUDPanel(
+            "SYNCHRONIZED TELEMETRY / OBSERVATION-ONLY  |  CONTROL PATH ISOLATED"
+        )
+        self.analysis_text = QPlainTextEdit()
+        self.analysis_text.setReadOnly(True)
+        self.analysis_text.setMaximumHeight(180)
+        self.analysis_text.setPlaceholderText(
+            "Waiting for synchronized telemetry analysis..."
+        )
+        analysis_panel.add_widget(self.analysis_text)
+        layout.addWidget(analysis_panel)
         self._set_health_state("UNKNOWN", [
             "Robot telemetry has not arrived yet. Start the CSV player to enable live diagnostics."
         ])
@@ -218,11 +230,12 @@ class RobotStatusPage(QWidget):
         self.tcp_table.setHorizontalHeaderLabels(["POSITION", "TARGET", "ACTUAL", "ERROR"])
         self._configure_table(self.tcp_table)
         for row, field in enumerate(self.POSE_FIELDS):
-            self.tcp_table.setItem(row, 0, QTableWidgetItem(field))
+            display_field = f"{field} (m)" if row < 3 else field
+            self.tcp_table.setItem(row, 0, QTableWidgetItem(display_field))
             for col in range(1, 4):
                 self.tcp_table.setItem(row, col, QTableWidgetItem("--"))
         tcp_panel.add_widget(self.tcp_table)
-        self.tcp_error_summary = QLabel("POSITION ERROR: --  |  ORIENTATION ERROR: --")
+        self.tcp_error_summary = QLabel("POSITION ERROR: -- m  |  ORIENTATION ERROR: -- rad")
         self.tcp_error_summary.setObjectName("Dim")
         tcp_panel.add_widget(self.tcp_error_summary)
         live_grid.addWidget(tcp_panel, 0, 1)
@@ -234,8 +247,8 @@ class RobotStatusPage(QWidget):
         )
         self._configure_table(self.correction_table)
         correction_names = [
-            "Linear X (mm/s)", "Linear Y (mm/s)", "Linear Z (mm/s)",
-            "Angular X (deg/s)", "Angular Y (deg/s)", "Angular Z (deg/s)"
+            "Linear X (m/s)", "Linear Y (m/s)", "Linear Z (m/s)",
+            "Angular X (rad/s)", "Angular Y (rad/s)", "Angular Z (rad/s)"
         ]
         for row, name in enumerate(correction_names):
             self.correction_table.setItem(row, 0, QTableWidgetItem(name))
@@ -911,7 +924,7 @@ class RobotStatusPage(QWidget):
         for row in range(self.servo_result_table.rowCount()):
             for column in range(1, self.servo_result_table.columnCount()):
                 self._set_cell(self.servo_result_table, row, column, "--")
-        self.tcp_error_summary.setText("POSITION ERROR: -- mm  |  ORIENTATION ERROR: -- deg")
+        self.tcp_error_summary.setText("POSITION ERROR: -- m  |  ORIENTATION ERROR: -- rad")
         self.servo_result_label.setText(
             "POST-SERVO TCP POSE / CHANGE  |  NONZERO COMMANDS SENT: 0"
         )
@@ -1511,10 +1524,10 @@ class RobotStatusPage(QWidget):
             "TCP FEEDBACK FRAME: world -> openarmx_left_hand_tcp",
             f"SERVO STATUS: {data.get('servo_status') if data.get('servo_status') is not None else 'NOT RECEIVED'}",
             f"LAST ERROR: {data.get('last_error') or '--'}",
-            "JOINT ERROR: planned MoveIt endpoint minus current /joint_states feedback.",
-            "TCP SIGNED XYZ ERROR = ACTUAL - TARGET: positive means overshoot; negative means short of target.",
-            f"POSITION TOLERANCE: {position_tolerance * 1000.0:.2f} mm per XYZ axis.",
-            f"ORIENTATION TOLERANCE: {math.degrees(orientation_tolerance):.3f} deg geodesic quaternion error.",
+            "JOINT ERROR: time-aligned DESIRED(t) minus current /joint_states feedback; GOAL ERROR is final endpoint minus actual.",
+            "TCP SIGNED XYZ ERROR = ACTUAL - TARGET: positive means overshoot; negative means short of target. Linear units are meters.",
+            f"POSITION TOLERANCE: {position_tolerance:.6f} m per XYZ axis.",
+            f"ORIENTATION TOLERANCE: {orientation_tolerance:.6f} rad geodesic quaternion error.",
             "Quaternion component rows show sign-aligned ACTUAL - TARGET differences; the largest components blink when orientation tolerance is exceeded.",
             "Servo table reports the last non-zero TwistStamped command actually published, expressed in the command frame.",
             "JOINT ACTUAL values are copied from the latest ROS sensor_msgs/JointState on /joint_states; publisher names and message age are shown above. This topic can be supplied by hardware or simulation, so verify the publisher node before treating it as physical hardware feedback."

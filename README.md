@@ -1,32 +1,39 @@
-# Python Version 
-which python
-python --version
+# OpenArmX Robot Control Station
 
-/usr/bin/python3 --version
+PySide6 desktop control station for OpenArmX, targeting Ubuntu 22.04 and ROS 2 Humble.
 
-# Create Env
-cd ~/openarmx_ws/src/openarmx_control_station
+## Run
 
-deactivate 2>/dev/null || true
-conda deactivate 2>/dev/null || true
+From the repository root:
 
-sudo apt install -y python3-venv python3-pip
+    python3 -m pip install -r requirements.txt
+    python3 main.py
 
-/usr/bin/python3 -m venv --system-site-packages .venv_ros
+## Project layout
 
-source .venv_ros/bin/activate
+    control_station/
+        app.py                 Application bootstrap
+        common.py              Shared theme, widgets, process helpers
+        window.py              Main window and page composition
+        pages/device.py        PEAK USB detection and CAN setup
+        pages/robot_control.py MoveIt and robot process control
+        pages/robot_status.py  Telemetry, joint limits, fault history
+        pages/parameters.py    Hardware parameters and build workflow
+    main.py                    Stable application entry point
 
-python -m pip install --upgrade pip
-python -m pip install PySide6
+## Design notes
 
-# GUI
-source /opt/ros/humble/setup.bash
-source ~/openarmx_ws/install/setup.bash
-source ~/openarmx_ws/src/openarmx_tools/install/setup.bash
+- Page widgets are separated by responsibility; shared Qt widgets and process utilities live in common.py.
+- main.py remains the stable launch entry point.
+- Startup no longer scans /proc and terminates arbitrary ROS 2/RViz processes. The application shuts down only process groups it explicitly starts and tracks. This avoids disrupting ROS sessions owned by other terminals or applications.
+- A CAN interface being UP does not prove motor communication or robot readiness.
 
-cd ~/openarmx_ws/src/openarmx_control_station
+## Development checks
 
-source .venv_ros/bin/activate
+The project targets Python 3.10+ and follows PEP 8 conventions. Ruff is configured for linting and formatting; run:
 
-python main.py
+    ruff check .
+    ruff format --check .
+    python3 -m compileall -q main.py control_station
 
+Run the GUI on the robot host after checking workspace paths and hardware state. GUI startup and real-robot motion must be validated separately; syntax checks do not validate ROS graph or hardware behavior.

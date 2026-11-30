@@ -105,6 +105,23 @@ class RobotStatusPage(QWidget):
         heading.setObjectName("Section")
         layout.addWidget(heading)
 
+        diagnosis_panel = HUDPanel("STOP REASON / ROOT-CAUSE DIAGNOSIS")
+        self.diagnosis_banner = QLabel("WAITING FOR EXECUTION DIAGNOSTICS")
+        self.diagnosis_banner.setObjectName("HealthUnknown")
+        self.diagnosis_banner.setWordWrap(True)
+        self.diagnosis_banner.setMinimumHeight(54)
+        self.diagnosis_banner.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+        self.diagnosis_details = QPlainTextEdit()
+        self.diagnosis_details.setReadOnly(True)
+        self.diagnosis_details.setMaximumHeight(190)
+        self.diagnosis_details.setPlaceholderText(
+            "The page will identify whether execution stopped because of a "
+            "joint-limit rejection, TCP tolerance failure, or another reported error."
+        )
+        diagnosis_panel.add_widget(self.diagnosis_banner)
+        diagnosis_panel.add_widget(self.diagnosis_details)
+        layout.addWidget(diagnosis_panel)
+
         alert_panel = HUDPanel("ROBOT HEALTH / ACTIVE FAULTS")
         self.health_banner = QLabel("WAITING FOR ROBOT TELEMETRY")
         self.health_banner.setWordWrap(True)
@@ -697,6 +714,212 @@ class RobotStatusPage(QWidget):
         self.health_banner.style().polish(self.health_banner)
         self.health_details.setPlainText("\n".join(messages) if messages else "No active issues.")
 
+    @staticmethod
+    def _diagnostic_number(value, unit):
+        try:
+            number = float(value)
+            if not math.isfinite(number):
+                return "--"
+            return f"{number:.3f} {unit}"
+        except (TypeError, ValueError):
+            return "--"
+
+    def _update_stop_diagnosis(self, data):
+        """Present the strongest evidence for why playback stopped.
+
+        This is observation-only. It never sends commands or changes thresholds.
+        A measured deviation is not labelled as the stop cause unless the player
+        reported a matching failure or the telemetry proves a limit violation.
+        """
+        fault = data.get("fault") if isinstance(data.get("fault"), dict) else {}
+        fault_type = str(fault.get("type") or "")
+        fault_message = str(
+            fault.get("message") or data.get("last_error") or ""
+        )
+        last_error = str(data.get("last_error") or "")
+        stage = str(data.get("stage") or "UNKNOWN").upper()
+        config = data.get("config") if isinstance(data.get("config"), dict) else {}
+        states = data.get("joint_limit_state") or {}
+        tracking = data.get("joint_tracking_error_rad") or {}
+        goal_error = data.get("joint_goal_error_rad") or {}
+
+        position_error = data.get("position_error_m")
+        orientation_error = data.get("orientation_error_rad")
+        position_tolerance = data.get(
+            "position_tolerance_m", config.get("position_tolerance")
+        )
+        orientation_tolerance = data.get(
+            "orientation_tolerance_rad", config.get("orientation_tolerance")
+        )
+
+        evidence = []
+        severity = "UNKNOWN"
+        headline = "CAUSE NOT CONFIRMED — MORE EXECUTION EVIDENCE REQUIRED"
+
+        # 1. Explicit trajectory preflight rejection is definitive.
+        if fault_type == "JOINT_LIMIT_MARGIN" or "JOINT_LIMIT" in stage:
+            severity = "CRITICAL"
+            headline = "STOP CAUSE: PLANNED TRAJECTORY VIOLATED JOINT LIMIT"
+            evidence.append("CONFIRMED BY PLAYER: trajectory rejected by joint_limit_margin.")
+            for item in fault.get("joints") or []:
+                evidence.append(
+                    f"{item.get('joint', 'UNKNOWN')}: planned "
+                    f"[{self._diagnostic_number(item.get('trajectory_min_rad'), 'rad')}, "
+                    f"{self._diagnostic_number(item.get('trajectory_max_rad'), 'rad')}]; "
+                    f"allowed [{self._diagnostic_number(item.get('allowed_lower_rad'), 'rad')}, "
+                    f"{self._diagnostic_number(item.get('allowed_upper_rad'), 'rad')}]; "
+                    f"excess low/high "
+                    f"{self._diagnostic_number(item.get('lower_excess_rad'), 'rad')} / "
+                    f"{self._diagnostic_number(item.get('upper_excess_rad'), 'rad')}."
+                )
+
+        # 2. A measured physical-limit violation is independent evidence.
+        physical_violations = []
+        planned_violations = []
+        for name in self.JOINT_NAMES:
+            state = states.get(name) or {}
+            actual = state.get("actual_rad")
+            physical_low, physical_high = (
+                state.get("physical_lower_rad"), state.get("physical_upper_rad")
+            )
+            safe_low, safe_high = state.get("safe_lower_rad"), state.get("safe_upper_rad")
+            minimum, maximum = (
+                state.get("trajectory_min_rad"), state.get("trajectory_max_rad")
+            )
+            if actual is not None and physical_low is not None and physical_high is not None:
+                if float(actual) < float(physical_low) or float(actual) > float(physical_high):
+                    physical_violations.append(
+                        f"{name}: actual {self._diagnostic_number(actual, 'rad')} "
+                        f"outside physical [{self._diagnostic_number(physical_low, 'rad')}, "
+                        f"{self._diagnostic_number(physical_high, 'rad')}]."
+                    )
+            if safe_low is not None and safe_high is not None:
+                if (
+                    (minimum is not None and float(minimum) < float(safe_low))
+                    or (maximum is not None and float(maximum) > float(safe_high))
+                ):
+                    planned_violations.append(
+                        f"{name}: planned range "
+                        f"[{self._diagnostic_number(minimum, 'rad')}, "
+                        f"{self._diagnostic_number(maximum, 'rad')}] outside safe "
+                        f"[{self._diagnostic_number(safe_low, 'rad')}, "
+                        f"{self._diagnostic_number(safe_high, 'rad')}]."
+                    )
+
+        if physical_violations:
+            severity = "CRITICAL"
+            headline = "ACTUAL JOINT POSITION OUTSIDE PHYSICAL LIMIT"
+            evidence.extend(physical_violations)
+        elif planned_violations and not fault_type == "JOINT_LIMIT_MARGIN":
+            if severity != "CRITICAL":
+                severity = "CRITICAL"
+                headline = "PLANNED PATH EXCEEDS CONFIGURED SAFE JOINT RANGE"
+            evidence.extend(planned_violations)
+
+        # 3. Distinguish the known TCP final verification exception.
+        tcp_failure = (
+            "waypoint final tolerance verification failed" in last_error.lower()
+            or "servo failed to reach waypoint tolerance" in last_error.lower()
+            or "tolerance" in fault_message.lower()
+            and ("waypoint" in fault_message.lower() or "tcp" in fault_message.lower())
+        )
+        if tcp_failure:
+            severity = "CRITICAL"
+            headline = "STOP CAUSE: TCP POSITION / ORIENTATION TOLERANCE FAILED"
+            evidence.append(f"PLAYER REPORTED: {last_error or fault_message}")
+            evidence.append(
+                f"TCP position error: {self._diagnostic_number(position_error, 'm')} "
+                f"(limit {self._diagnostic_number(position_tolerance, 'm')}); "
+                f"orientation error: {self._diagnostic_number(orientation_error, 'rad')} "
+                f"(limit {self._diagnostic_number(orientation_tolerance, 'rad')})."
+            )
+
+        # 4. Always show the largest time-aligned joint deviation, but do not
+        # invent a joint stopping tolerance that is not present in the config.
+        deviations = []
+        for name in self.JOINT_NAMES:
+            value = tracking.get(name)
+            if value is not None:
+                try:
+                    deviations.append((abs(float(value)), name, float(value)))
+                except (TypeError, ValueError):
+                    pass
+        if deviations:
+            magnitude, name, signed = max(deviations)
+            direction = (
+                "ACTUAL IS AHEAD / OVERSHOOT"
+                if signed < 0.0 else "ACTUAL IS BEHIND / LAG"
+                if signed > 0.0 else "MATCHED"
+            )
+            evidence.append(
+                f"LARGEST TIME-ALIGNED JOINT ERROR (DESIRED(t) - ACTUAL): "
+                f"{name} = {signed:+.3f} rad; {direction}. "
+                "This is measured deviation, not proof of the stop trigger."
+            )
+
+        goal_deviations = []
+        for name in self.JOINT_NAMES:
+            value = goal_error.get(name)
+            if value is not None:
+                try:
+                    goal_deviations.append((abs(float(value)), name, float(value)))
+                except (TypeError, ValueError):
+                    pass
+        if goal_deviations:
+            _, name, value = max(goal_deviations)
+            evidence.append(
+                f"LARGEST FINAL GOAL ERROR (GOAL - ACTUAL): "
+                f"{name} = {value:+.3f} rad."
+            )
+
+        # If no specific cause is confirmed, preserve the actual exception
+        # instead of guessing from a nonzero Servo status or a tracking error.
+        if severity == "UNKNOWN" and (last_error or fault_type or "ERROR" in stage):
+            severity = "CRITICAL"
+            headline = "EXECUTION STOPPED — ROOT CAUSE NOT CLASSIFIED"
+            if fault_type:
+                evidence.append(f"FAILURE TYPE: {fault_type}")
+            if last_error or fault_message:
+                evidence.append(f"PLAYER ERROR: {last_error or fault_message}")
+            evidence.append(
+                "No confirmed joint-limit or TCP-tolerance trigger was found in the received telemetry."
+            )
+            if data.get("servo_status") is not None and int(data.get("servo_status")) != 0:
+                evidence.append(
+                    f"MoveIt Servo reported non-zero status {data.get('servo_status')}; "
+                    "this is a fault indicator, not sufficient by itself to identify the stop cause."
+                )
+
+        if severity == "UNKNOWN" and not (last_error or fault_type or "ERROR" in stage):
+            if stage in ("WAYPOINT_COMPLETE", "COMPLETED", "DONE"):
+                severity = "OK"
+                headline = "NO STOP FAULT REPORTED — EXECUTION COMPLETED"
+                evidence.append("The player reports a completed waypoint and no active fault.")
+            elif stage in ("PLANNING", "MOVEIT_EXECUTION", "SERVO_CORRECTION"):
+                severity = "WARNING"
+                headline = "EXECUTION ACTIVE — MONITORING FOR DEVIATION"
+                evidence.append(f"Current player stage: {stage}.")
+            else:
+                evidence.append(f"Current player stage: {stage}; waiting for a definitive stop reason.")
+
+        evidence.insert(
+            0,
+            f"PLAYER STAGE: {stage}; SERVO STATUS: "
+            f"{data.get('servo_status') if data.get('servo_status') is not None else 'NOT RECEIVED'}."
+        )
+
+        styles = {
+            "CRITICAL": "HealthCritical",
+            "WARNING": "HealthWarning",
+            "OK": "HealthOK",
+            "UNKNOWN": "HealthUnknown",
+        }
+        self.diagnosis_banner.setObjectName(styles.get(severity, "HealthUnknown"))
+        self.diagnosis_banner.setText(headline)
+        self.diagnosis_banner.style().unpolish(self.diagnosis_banner)
+        self.diagnosis_banner.style().polish(self.diagnosis_banner)
+        self.diagnosis_details.setPlainText("\\n".join(evidence))
+
     def _evaluate_robot_health(self, data):
         critical, warnings = [], []
         states = data.get("joint_limit_state") or {}
@@ -1160,6 +1383,7 @@ class RobotStatusPage(QWidget):
         stage = data.get("stage", "--")
         mode = "REAL EXECUTION" if data.get("execute_enabled") else "DRY RUN"
         self._update_config_display(data.get("config"), data.get("config_path"), runtime=True)
+        self._update_stop_diagnosis(data)
         self._evaluate_robot_health(data)
         self.telemetry_status.setText(f"LIVE TELEMETRY  /  {mode}")
         self.telemetry_status.setStyleSheet(f"color: {COLORS['green']};")

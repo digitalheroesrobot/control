@@ -1,4 +1,5 @@
 """Device discovery and CAN interface configuration page."""
+# ruff: noqa: F403, F405
 
 from ..common import *
 

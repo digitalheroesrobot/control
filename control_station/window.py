@@ -1,4 +1,5 @@
 """Main application window and page composition."""
+# ruff: noqa: F403, F405
 
 from .common import *
 from .pages.device import DevicePage

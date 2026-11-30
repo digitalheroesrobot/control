@@ -58,26 +58,12 @@ class RobotStatusPage(QWidget):
     )
     JOINT_NAMES = [f"openarmx_left_joint{i}" for i in range(1, 8)]
     POSE_FIELDS = ("x", "y", "z", "qx", "qy", "qz", "qw")
-    DEFAULT_PLAYER_CONFIG = {
-        "joint_limit_margin": 0.001,
-        "limit_replan_attempts": 25,
-        "position_tolerance": 0.005,
-        "orientation_tolerance": 0.05235987755982989,
-        "servo_rate": 100,
-        "servo_linear_gain": 0.8,
-        "servo_angular_gain": 0.8,
-        "max_linear_speed": 0.015,
-        "max_angular_speed": 0.08,
-        "joint_limits": {
-            "openarmx_left_joint1": [-1.25, 3.0],
-            "openarmx_left_joint2": [-1.7, 1.7],
-            "openarmx_left_joint3": [-1.57, 1.57],
-            "openarmx_left_joint4": [0.0, 1.8],
-            "openarmx_left_joint5": [-1.5, 1.5],
-            "openarmx_left_joint6": [-0.75, 0.75],
-            "openarmx_left_joint7": [-1.4, 1.4],
-        },
-    }
+    # Configuration schema is derived from the editor metadata.
+    # Actual values are loaded only from openarmx_csv_servo_player_config.json.
+    PLAYER_CONFIG_KEYS = frozenset(
+        key for key, *_ in PlayerConfigDialog.SCALAR_FIELDS
+    ) | {"limit_detour_distances", "joint_limits"}
+
 
     def __init__(self, robot_control_page=None):
         super().__init__()
@@ -470,24 +456,49 @@ class RobotStatusPage(QWidget):
 
     @classmethod
     def _validate_player_config(cls, config):
-        required = set(cls.DEFAULT_PLAYER_CONFIG)
+        required = cls.PLAYER_CONFIG_KEYS
         if not isinstance(config, dict) or set(config) != required:
-            raise ValueError("Configuration keys do not match the CSV Servo Player schema.")
+            present = set(config) if isinstance(config, dict) else set()
+            missing = sorted(required - present)
+            extra = sorted(present - required)
+            raise ValueError(
+                "Configuration keys do not match the CSV Servo Player schema. "
+                f"Missing={missing}; Extra={extra}"
+            )
         normalized = dict(config)
         positive = (
             "position_tolerance", "orientation_tolerance", "servo_rate",
-            "max_linear_speed", "max_angular_speed"
+            "max_linear_speed", "max_angular_speed", "cartesian_max_step",
+            "cartesian_min_fraction", "max_csv_jump", "max_correction_time",
+            "max_linear_acceleration", "max_angular_acceleration",
+            "servo_log_period", "command_tf_cache_period", "max_feedback_age",
         )
-        nonnegative = ("joint_limit_margin", "servo_linear_gain", "servo_angular_gain")
+        nonnegative = (
+            "joint_limit_margin", "servo_linear_gain", "servo_angular_gain"
+        )
         for key in positive + nonnegative:
             value = float(config[key])
-            if not math.isfinite(value) or (value <= 0.0 if key in positive else value < 0.0):
+            if not math.isfinite(value) or (
+                value <= 0.0 if key in positive else value < 0.0
+            ):
                 raise ValueError(f"{key} has an invalid value: {value}")
             normalized[key] = value
+        if not (0.0 < normalized["cartesian_min_fraction"] <= 1.0):
+            raise ValueError("cartesian_min_fraction must be > 0 and <= 1")
         attempts = int(config["limit_replan_attempts"])
         if attempts < 1 or attempts > 500:
             raise ValueError("limit_replan_attempts must be between 1 and 500")
         normalized["limit_replan_attempts"] = attempts
+
+        detours = config["limit_detour_distances"]
+        if not isinstance(detours, (list, tuple)) or not detours:
+            raise ValueError("limit_detour_distances must be a non-empty list")
+        normalized["limit_detour_distances"] = [
+            float(value) for value in detours
+        ]
+        if not all(math.isfinite(value) for value in normalized["limit_detour_distances"]):
+            raise ValueError("limit_detour_distances must contain finite numbers")
+
         limits = config["joint_limits"]
         if not isinstance(limits, dict) or set(limits) != set(cls.JOINT_NAMES):
             raise ValueError("joint_limits must define left arm joints 1 through 7.")
@@ -510,7 +521,9 @@ class RobotStatusPage(QWidget):
 
     def _read_player_config(self):
         if not self.config_path.is_file():
-            return json.loads(json.dumps(self.DEFAULT_PLAYER_CONFIG))
+            raise FileNotFoundError(
+                f"Required player configuration file not found: {self.config_path}"
+            )
         with self.config_path.open("r", encoding="utf-8") as stream:
             return self._validate_player_config(json.load(stream))
 

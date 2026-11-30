@@ -196,7 +196,7 @@ class RobotStatusPage(QWidget):
         joint_panel = HUDPanel(
             "LEFT ARM JOINT FEEDBACK / RAD  |  SAFE RANGE INCLUDES CONFIGURED MARGIN"
         )
-        self.joint_table = QTableWidget(7, 6)
+        self.joint_table = QTableWidget(7, 3)
         self.joint_table.setHorizontalHeaderLabels(
             ["JOINT", "PLAN", "ACTUAL", "ERROR", "SAFE RANGE", "PHYSICAL RANGE"]
         )
@@ -218,7 +218,7 @@ class RobotStatusPage(QWidget):
         self.joint_feedback_source_label.setWordWrap(True)
         for row, name in enumerate(self.JOINT_NAMES):
             self.joint_table.setItem(row, 0, QTableWidgetItem(name.replace("openarmx_left_joint", "J")))
-            for col in range(1, 6):
+            for col in range(1, 3):
                 self.joint_table.setItem(row, col, QTableWidgetItem("--"))
         joint_panel.add_widget(self.joint_table)
         joint_panel.add_widget(self.joint_feedback_source_label)
@@ -539,13 +539,13 @@ class RobotStatusPage(QWidget):
             summary = (
                 f"MARGIN {float(config['joint_limit_margin']):.4f} rad  |  "
                 f"REPLAN {int(config['limit_replan_attempts'])}  |  "
-                f"POSITION TOL {float(config['position_tolerance']):.6f} m  |  "
-                f"ORIENTATION TOL {float(config['orientation_tolerance']):.6f} rad\n"
+                f"POSITION TOL {float(config['position_tolerance']):.3f} m  |  "
+                f"ORIENTATION TOL {float(config['orientation_tolerance']):.3f} rad\n"
                 f"SERVO {float(config['servo_rate']):.1f} Hz  |  "
                 f"LINEAR GAIN {float(config['servo_linear_gain']):.3f}  |  "
                 f"ANGULAR GAIN {float(config['servo_angular_gain']):.3f}  |  "
-                f"MAX LINEAR {float(config['max_linear_speed']):.6f} m/s  |  "
-                f"MAX ANGULAR {float(config['max_angular_speed']):.6f} rad/s"
+                f"MAX LINEAR {float(config['max_linear_speed']):.3f} m/s  |  "
+                f"MAX ANGULAR {float(config['max_angular_speed']):.3f} rad/s"
             )
             if runtime:
                 self.player_config_summary.setText("PLAYER RUNTIME: " + summary)
@@ -707,9 +707,9 @@ class RobotStatusPage(QWidget):
             oe = data.get("orientation_error_rad")
             critical.append(
                 "TCP ERROR AT FAILURE: position="
-                f"{self._fmt(pe if pe is not None else None, 6)} m, "
+                f"{self._fmt(pe if pe is not None else None, 3)} m, "
                 "orientation="
-                f"{self._fmt(oe if oe is not None else None, 6)} rad."
+                f"{self._fmt(oe if oe is not None else None, 3)} rad."
             )
             actual_joints = data.get("joint_actual_rad") or {}
             critical.append(
@@ -753,13 +753,13 @@ class RobotStatusPage(QWidget):
         pos_tol, ori_tol = config.get("position_tolerance"), config.get("orientation_tolerance")
         if pe is not None and pos_tol is not None and pe > float(pos_tol):
             warnings.append(
-                f"TCP position tracking error {pe:.6f} m exceeds configured tolerance "
-                f"{float(pos_tol):.6f} m. Check servo tracking and target reachability."
+                f"TCP position tracking error {pe:.3f} m exceeds configured tolerance "
+                f"{float(pos_tol):.3f} m. Check servo tracking and target reachability."
             )
         if oe is not None and ori_tol is not None and oe > float(ori_tol):
             warnings.append(
-                f"TCP orientation error {oe:.6f} rad exceeds configured tolerance "
-                f"{float(ori_tol):.6f} rad. Check orientation tracking."
+                f"TCP orientation error {oe:.3f} rad exceeds configured tolerance "
+                f"{float(ori_tol):.3f} rad. Check orientation tracking."
             )
 
         stage = str(data.get("stage") or "").strip()
@@ -857,7 +857,7 @@ class RobotStatusPage(QWidget):
             for index, row in enumerate(rows):
                 values = [
                     index + 1, row["group_id"], self._fmt(row["t"], 3),
-                    *[self._fmt(row[key], 6) for key in self.POSE_FIELDS]
+                    *[self._fmt(row[key], 3) for key in self.POSE_FIELDS]
                 ]
                 for column, value in enumerate(values):
                     self.waypoint_table.setItem(index, column, QTableWidgetItem(str(value)))
@@ -1228,9 +1228,9 @@ class RobotStatusPage(QWidget):
             if item.get("urdf_analysis_lower_rad") is not None:
                 basis_warnings.append(
                     f"{name.replace('openarmx_left_joint', 'J')}: CONFIG "
-                    f"[{self._fmt(item.get('configured_lower_rad'), 6)}, {self._fmt(item.get('configured_upper_rad'), 6)}] rad "
-                    f"vs URDF-ANALYSIS [{self._fmt(item.get('urdf_analysis_lower_rad'), 6)}, "
-                    f"{self._fmt(item.get('urdf_analysis_upper_rad'), 6)}] rad"
+                    f"[{self._fmt(item.get('configured_lower_rad'), 3)}, {self._fmt(item.get('configured_upper_rad'), 3)}] rad "
+                    f"vs URDF-ANALYSIS [{self._fmt(item.get('urdf_analysis_lower_rad'), 3)}, "
+                    f"{self._fmt(item.get('urdf_analysis_upper_rad'), 3)}] rad"
                 )
 
         analysis_lines = [
@@ -1242,14 +1242,14 @@ class RobotStatusPage(QWidget):
             ),
             (
                 f"JOINTSTATE STAMP AGE: {age_text}  |  "
-                f"TF/JOINTSTATE STAMP DELTA: {tf_joint_delta:.6f} s"
+                f"TF/JOINTSTATE STAMP DELTA: {tf_joint_delta:.3f} s"
                 if tf_joint_delta is not None
                 else f"JOINTSTATE STAMP AGE: {age_text}  |  TF/JOINTSTATE STAMP DELTA: --"
             ),
             (
                 f"TCP SOURCE: {data.get('actual_pose_source', '--')}  |  "
                 f"TIME ALIGNED: {'YES' if data.get('actual_pose_time_aligned') else 'NO'}  |  "
-                f"TF AGE: {self._fmt(data.get('actual_pose_tf_age_sec'), 6)} s"
+                f"TF AGE: {self._fmt(data.get('actual_pose_tf_age_sec'), 3)} s"
             ),
             (
                 f"TRAJECTORY DESIRED(t): "
@@ -1259,12 +1259,12 @@ class RobotStatusPage(QWidget):
             (
                 f"WORST JOINT TRACKING ERROR: "
                 f"{worst_tracking[0] if worst_tracking else '--'} = "
-                f"{self._fmt(worst_tracking[1], 6) if worst_tracking else '--'} rad"
+                f"{self._fmt(worst_tracking[1], 3) if worst_tracking else '--'} rad"
             ),
             (
                 f"WORST JOINT GOAL ERROR: "
                 f"{worst_goal[0] if worst_goal else '--'} = "
-                f"{self._fmt(worst_goal[1], 6) if worst_goal else '--'} rad"
+                f"{self._fmt(worst_goal[1], 3) if worst_goal else '--'} rad"
             ),
             (
                 f"JOINT VELOCITY FEEDBACK: "
@@ -1408,7 +1408,7 @@ class RobotStatusPage(QWidget):
             self.joint_feedback_source_label.setText(
                 feedback_source_text
                 + f"\nLIMIT ALARM: MOTOR {worst_joint_row + 1} / "
-                + f"{worst_joint_name} / MAX RANGE EXCESS {worst_excess:.6f} rad"
+                + f"{worst_joint_name} / MAX RANGE EXCESS {worst_excess:.3f} rad"
             )
         self.joint_alarm_rows = alarm_rows
         self._render_joint_alarm_rows()
@@ -1436,7 +1436,7 @@ class RobotStatusPage(QWidget):
                     if isinstance(position_errors, list) and len(position_errors) == 3
                     else (av - tv if tv is not None and av is not None else None)
                 )
-                err_text = self._fmt(error if error is not None else None, 6)
+                err_text = self._fmt(error if error is not None else None, 3)
                 if error is not None:
                     err_text += " m"
                     if abs(error) > position_tolerance:
@@ -1448,8 +1448,8 @@ class RobotStatusPage(QWidget):
                     else None
                 )
                 err_text = self._fmt(qerror, 1)
-            self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 6))
-            self._set_cell(self.tcp_table, row, 2, self._fmt(av, 6))
+            self._set_cell(self.tcp_table, row, 1, self._fmt(tv, 3))
+            self._set_cell(self.tcp_table, row, 2, self._fmt(av, 3))
             self._set_cell(self.tcp_table, row, 3, err_text)
 
         # Position tolerance is checked per axis; blink only the worst XYZ component.
@@ -1491,8 +1491,8 @@ class RobotStatusPage(QWidget):
         pe = data.get("position_error_m")
         oe = data.get("orientation_error_rad")
         self.tcp_error_summary.setText(
-            f"POSITION ERROR: {self._fmt(pe if pe is not None else None, 6)} m"
-            f"  |  ORIENTATION ERROR: {self._fmt(oe if oe is not None else None, 6)} rad"
+            f"POSITION ERROR: {self._fmt(pe if pe is not None else None, 3)} m"
+            f"  |  ORIENTATION ERROR: {self._fmt(oe if oe is not None else None, 3)} rad"
         )
 
         current_linear = data.get("linear_correction_mps")
@@ -1515,15 +1515,15 @@ class RobotStatusPage(QWidget):
         for row in range(3):
             current, sent = current_linear[row], linear[row]
             self._set_cell(self.correction_table, row, 1,
-                self._fmt(current if current is not None else None, 6))
+                self._fmt(current if current is not None else None, 3))
             self._set_cell(self.correction_table, row, 2,
-                self._fmt(sent if sent is not None else None, 6))
+                self._fmt(sent if sent is not None else None, 3))
         for row in range(3):
             current, sent = current_angular[row], angular[row]
             self._set_cell(self.correction_table, row + 3, 1,
-                self._fmt(current if current is not None else None, 6))
+                self._fmt(current if current is not None else None, 3))
             self._set_cell(self.correction_table, row + 3, 2,
-                self._fmt(sent if sent is not None else None, 6))
+                self._fmt(sent if sent is not None else None, 3))
 
         servo_before = data.get("servo_before_pose")
         servo_after = data.get("servo_after_pose")
@@ -1594,9 +1594,9 @@ class RobotStatusPage(QWidget):
             after = display_after[row] if valid_pose(display_after) else None
             delta = display_delta[row] if valid_pose(display_delta) else None
             if row < 3:
-                before_text = self._fmt(before if before is not None else None, 6)
-                after_text = self._fmt(after if after is not None else None, 6)
-                delta_text = self._fmt(delta if delta is not None else None, 6)
+                before_text = self._fmt(before if before is not None else None, 3)
+                after_text = self._fmt(after if after is not None else None, 3)
+                delta_text = self._fmt(delta if delta is not None else None, 3)
                 if before is not None: before_text += " m"
                 if after is not None: after_text += " m"
                 if delta is not None: delta_text += " m"
@@ -1621,8 +1621,8 @@ class RobotStatusPage(QWidget):
             f"LAST ERROR: {data.get('last_error') or '--'}",
             "JOINT ERROR: time-aligned DESIRED(t) minus current /joint_states feedback; GOAL ERROR is final endpoint minus actual.",
             "TCP SIGNED XYZ ERROR = ACTUAL - TARGET: positive means overshoot; negative means short of target. Linear units are meters.",
-            f"POSITION TOLERANCE: {position_tolerance:.6f} m per XYZ axis.",
-            f"ORIENTATION TOLERANCE: {orientation_tolerance:.6f} rad geodesic quaternion error.",
+            f"POSITION TOLERANCE: {position_tolerance:.3f} m per XYZ axis.",
+            f"ORIENTATION TOLERANCE: {orientation_tolerance:.3f} rad geodesic quaternion error.",
             "Quaternion component rows show sign-aligned ACTUAL - TARGET differences; the largest components blink when orientation tolerance is exceeded.",
             "Servo table reports the last non-zero TwistStamped command actually published, expressed in the command frame.",
             "JOINT ACTUAL values are copied from the latest ROS sensor_msgs/JointState on /joint_states; publisher names and message age are shown above. This topic can be supplied by hardware or simulation, so verify the publisher node before treating it as physical hardware feedback."

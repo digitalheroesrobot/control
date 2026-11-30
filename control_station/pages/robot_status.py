@@ -1221,6 +1221,18 @@ class RobotStatusPage(QWidget):
             if execution_elapsed is not None and execution_duration is not None
             else "--"
         )
+        limit_analysis = data.get("joint_limit_analysis") or {}
+        basis_warnings = []
+        for name in ("openarmx_left_joint1", "openarmx_left_joint2"):
+            item = limit_analysis.get(name) or {}
+            if item.get("urdf_analysis_lower_rad") is not None:
+                basis_warnings.append(
+                    f"{name.replace('openarmx_left_joint', 'J')}: CONFIG "
+                    f"[{self._fmt(item.get('configured_lower_rad'), 6)}, {self._fmt(item.get('configured_upper_rad'), 6)}] rad "
+                    f"vs URDF-ANALYSIS [{self._fmt(item.get('urdf_analysis_lower_rad'), 6)}, "
+                    f"{self._fmt(item.get('urdf_analysis_upper_rad'), 6)}] rad"
+                )
+
         analysis_lines = [
             (
                 f"TELEMETRY SEQUENCE: {sequence if sequence is not None else '--'}  |  "
@@ -1259,6 +1271,10 @@ class RobotStatusPage(QWidget):
                 f"{'AVAILABLE' if data.get('joint_feedback_velocity_available') else 'NOT AVAILABLE'}"
                 f"  |  EFFORT FEEDBACK: "
                 f"{'AVAILABLE' if data.get('joint_feedback_effort_available') else 'NOT AVAILABLE'}"
+            ),
+            "LIMIT COORDINATE AUDIT (TELEMETRY ONLY): " + (
+                " | ".join(basis_warnings)
+                if basis_warnings else "not available"
             ),
             "CONTROL SEPARATION: telemetry worker only; no MoveIt action, Servo command, or motion service is issued by this analysis path.",
         ]

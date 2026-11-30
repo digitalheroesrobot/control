@@ -1,6 +1,6 @@
 """Robot telemetry, joint limits, and fault-history page."""
 
-from ...common import (
+from ..common import (
     csv,
     json,
     math,

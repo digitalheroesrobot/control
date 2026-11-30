@@ -2,6 +2,7 @@
 # ruff: noqa: F403, F405
 
 from ..common import *
+from .robot_control import PlayerConfigDialog
 
 # PAGE 03 - ROBOT STATUS
 # ============================================================

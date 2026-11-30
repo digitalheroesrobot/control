@@ -759,9 +759,9 @@ class RobotStatusPage(QWidget):
             except (TypeError, ValueError, OverflowError, AttributeError):
                 matches = False
 
-        # The HUD always renders the values read back from the JSON file.
-        # It labels them as applied only when the running Player reports an
-        # exact numeric match for all four scalar settings and all seven limits.
+        # The HUD always renders values read back from the JSON file.
+        # Live Player values are still compared internally with the saved
+        # values; this comparison does not add a visible status banner.
         for key, (label, digits) in self.config_metric_labels.items():
             value = saved[key]
             label.setText(f"{float(value):.{digits}f}")
@@ -769,9 +769,6 @@ class RobotStatusPage(QWidget):
             low, high = saved["joint_limits"][joint_name]
             label.setText(f"{float(low):.3f}  —  {float(high):.3f}")
 
-        if runtime and matches:
-        elif runtime:
-        else:
 
     def _toggle_config_sidebar(self, expanded):
         self.config_sidebar.setVisible(bool(expanded))

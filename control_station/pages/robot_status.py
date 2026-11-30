@@ -1499,15 +1499,15 @@ class RobotStatusPage(QWidget):
         for row in range(3):
             current, sent = current_linear[row], linear[row]
             self._set_cell(self.correction_table, row, 1,
-                self._fmt(current * 1000.0 if current is not None else None, 3))
+                self._fmt(current if current is not None else None, 6))
             self._set_cell(self.correction_table, row, 2,
-                self._fmt(sent * 1000.0 if sent is not None else None, 3))
+                self._fmt(sent if sent is not None else None, 6))
         for row in range(3):
             current, sent = current_angular[row], angular[row]
             self._set_cell(self.correction_table, row + 3, 1,
-                self._fmt(math.degrees(current) if current is not None else None, 3))
+                self._fmt(current if current is not None else None, 6))
             self._set_cell(self.correction_table, row + 3, 2,
-                self._fmt(math.degrees(sent) if sent is not None else None, 3))
+                self._fmt(sent if sent is not None else None, 6))
 
         servo_before = data.get("servo_before_pose")
         servo_after = data.get("servo_after_pose")
@@ -1578,9 +1578,9 @@ class RobotStatusPage(QWidget):
             after = display_after[row] if valid_pose(display_after) else None
             delta = display_delta[row] if valid_pose(display_delta) else None
             if row < 3:
-                before_text = self._fmt(before * 1000.0 if before is not None else None, 2)
-                after_text = self._fmt(after * 1000.0 if after is not None else None, 2)
-                delta_text = self._fmt(delta * 1000.0 if delta is not None else None, 2)
+                before_text = self._fmt(before if before is not None else None, 6)
+                after_text = self._fmt(after if after is not None else None, 6)
+                delta_text = self._fmt(delta if delta is not None else None, 6)
                 if before is not None: before_text += " mm"
                 if after is not None: after_text += " mm"
                 if delta is not None: delta_text += " mm"

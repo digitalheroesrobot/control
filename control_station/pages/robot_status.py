@@ -13,8 +13,6 @@ from ..common import (
     datetime,
     Path,
     QScrollArea,
-    QSplitter,
-    QToolButton,
     Qt,
     QTimer,
     QProcess,

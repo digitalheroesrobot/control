@@ -1,4 +1,5 @@
 """Shared widgets, styling, imports, and process-management utilities."""
+# ruff: noqa: F401
 
 #!/usr/bin/env python3
 # ============================================================
@@ -392,6 +393,3 @@ def stop_terminal_process_group(pgid, graceful_seconds=5.0):
     return not terminal_process_group_exists(pgid)
 
 
-
-# Persistent ownership registry for ROS process groups started by this Control Station.
-# It intentionally never scans or terminates unrelated ROS/RViz processes.

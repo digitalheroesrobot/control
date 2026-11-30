@@ -112,10 +112,6 @@ class RobotStatusPage(QWidget):
         sidebar_layout.setContentsMargins(8, 12, 8, 12)
         sidebar_layout.setSpacing(10)
         config_panel = HUDPanel("ACTIVE PLAYER SETTINGS")
-        self.config_source_label = QLabel("● SAVED CONFIGURATION  /  PLAYER STATUS UNKNOWN")
-        self.config_source_label.setObjectName("HealthUnknown")
-        self.config_source_label.setWordWrap(True)
-        config_panel.add_widget(self.config_source_label)
 
         metric_grid = QGridLayout()
         metric_grid.setContentsMargins(0, 4, 0, 4)
@@ -166,14 +162,14 @@ class RobotStatusPage(QWidget):
         limits_layout.setContentsMargins(9, 8, 9, 8)
         limits_layout.setSpacing(5)
         limits_heading = QHBoxLayout()
-        limits_icon = QLabel("↔")
+        limits_icon = QLabel("🦾")
         limits_icon.setStyleSheet("font-size: 20px;")
-        limits_title = QLabel("JOINT POSITION LIMITS")
+        limits_title = QLabel("ROBOT ARM JOINT POSITION LIMITS")
         limits_title.setObjectName("Section")
         limits_heading.addWidget(limits_icon)
         limits_heading.addWidget(limits_title, 1)
         limits_layout.addLayout(limits_heading)
-        limits_unit = QLabel("LEFT ARM  ·  RADIANS")
+        limits_unit = QLabel("🤖  LEFT ROBOT ARM  ·  JOINT ANGLES IN RADIANS")
         limits_unit.setObjectName("Dim")
         limits_layout.addWidget(limits_unit)
         self.config_joint_limit_labels = {}
@@ -182,7 +178,7 @@ class RobotStatusPage(QWidget):
         limits_grid.setHorizontalSpacing(5)
         limits_grid.setVerticalSpacing(4)
         for row in range(7):
-            joint_label = QLabel(f"J{row + 1}")
+            joint_label = QLabel(f"⚙  J{row + 1}")
             joint_label.setObjectName("Dim")
             range_label = QLabel("--  TO  --")
             range_label.setObjectName("Value")
@@ -625,8 +621,6 @@ class RobotStatusPage(QWidget):
         try:
             self._update_config_display(self._read_player_config())
         except Exception as exc:
-            self.config_source_label.setText(f"LOCAL CONFIG ERROR: {exc}")
-            self.config_source_label.setStyleSheet(f"color: {COLORS['red']};")
         self.monitor_timer = QTimer(self)
         self.monitor_timer.timeout.connect(self._monitor_player)
         self.monitor_timer.start(100)
@@ -733,10 +727,6 @@ class RobotStatusPage(QWidget):
         try:
             saved = self._read_player_config()
         except Exception as exc:
-            self.config_source_label.setText("✖ CONFIG FILE ERROR")
-            self.config_source_label.setStyleSheet(
-                f"color: {COLORS['red']}; font-weight: bold;"
-            )
             for label, _digits in self.config_metric_labels.values():
                 label.setText("--")
             for label in self.config_joint_limit_labels.values():
@@ -780,20 +770,8 @@ class RobotStatusPage(QWidget):
             label.setText(f"{float(low):.3f}  —  {float(high):.3f}")
 
         if runtime and matches:
-            self.config_source_label.setText("✓ APPLIED  =  SAVED JSON")
-            self.config_source_label.setStyleSheet(
-                f"color: {COLORS['green']}; font-weight: bold;"
-            )
         elif runtime:
-            self.config_source_label.setText("⚠ PLAYER CONFIG ≠ SAVED JSON")
-            self.config_source_label.setStyleSheet(
-                f"color: {COLORS['red']}; font-weight: bold;"
-            )
         else:
-            self.config_source_label.setText("● SAVED JSON  ·  WAITING FOR PLAYER CONFIRMATION")
-            self.config_source_label.setStyleSheet(
-                f"color: {COLORS['yellow']}; font-weight: bold;"
-            )
 
     def _toggle_config_sidebar(self, expanded):
         self.config_sidebar.setVisible(bool(expanded))
@@ -1410,8 +1388,6 @@ class RobotStatusPage(QWidget):
         self.progress_bar.setValue(0)
         self.progress_label.setText("0 / 0 WAYPOINTS")
         self.current_point_label.setText("GROUP --  /  WAYPOINT --  /  CSV LINE --  /  INDEX --")
-        self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
-        self.config_source_label.setStyleSheet(f"color: {COLORS['yellow']};")
         for label, _digits in self.config_metric_labels.values():
             label.setText("--")
         for label in self.config_joint_limit_labels.values():
@@ -1555,7 +1531,6 @@ class RobotStatusPage(QWidget):
                     break
             self.telemetry_status.setText("PLAYER RUNNING  /  WAITING FOR FIRST TELEMETRY")
             self.stage_label.setText("STAGE: --")
-            self.config_source_label.setText("SOURCE: WAITING FOR PLAYER CONFIG REPORT")
         self.player_was_running = running
         echo_running = (
             self.telemetry_process is not None

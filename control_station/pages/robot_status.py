@@ -130,8 +130,6 @@ class RobotStatusPage(QWidget):
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
         splitter.setSizes([1000, 320])
-        outer.addWidget(splitter)
-
         heading_row = QHBoxLayout()
         heading = QLabel("ROBOT STATUS  /  CSV SERVO LIVE MONITOR")
         heading.setObjectName("Section")
@@ -148,7 +146,8 @@ class RobotStatusPage(QWidget):
         self.config_button.clicked.connect(self.edit_player_config)
         self.config_button.setToolTip("Edit the JSON configuration file.")
         heading_row.addWidget(self.config_button)
-        layout.addLayout(heading_row)
+        outer.addLayout(heading_row)
+        outer.addWidget(splitter)
 
         telemetry_row = QHBoxLayout()
         self.telemetry_status = QLabel("PLAYER TELEMETRY: WAITING")

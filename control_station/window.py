@@ -22,7 +22,6 @@ from .common import (
 from .pages.device import DevicePage
 from .pages.parameters import ParametersPage
 from .pages.robot_control import RobotControlPage
-from .pages.robot_status import RobotStatusPage
 from .shutdown import (
     stop_process_category,
     stop_ros2_daemon,
@@ -70,15 +69,7 @@ class MainWindow(QMainWindow):
         )
         self.tabs.addTab(self.device_page, "01  DEVICE CONNECTION")
         self.tabs.addTab(self.robot_control_page, "02  ROBOT CONTROL")
-        self.robot_status_page = RobotStatusPage(self.robot_control_page)
-        self.robot_control_page.on_status_requested = (
-            lambda: self.tabs.setCurrentWidget(self.robot_status_page)
-        )
-        self.robot_control_page.on_csv_started = (
-            self.robot_status_page.begin_player_session
-        )
-        self.tabs.addTab(self.robot_status_page, "03  ROBOT STATUS")
-        self.tabs.addTab(self.parameters_page, "04  PARAMETERS")
+        self.tabs.addTab(self.parameters_page, "03  PARAMETERS")
 
         main.addWidget(self.tabs, 1)
 
@@ -192,7 +183,7 @@ class MainWindow(QMainWindow):
                 return
 
         progress = QProgressDialog(
-            "Preparing safe shutdown...", None, 0, 8, self
+            "Preparing safe shutdown...", None, 0, 7, self
         )
         progress.setWindowTitle("OPENARMX CONTROL STATION SHUTDOWN")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
@@ -221,14 +212,11 @@ class MainWindow(QMainWindow):
             shutdown_step(2, "[2/8] Stopping CAN setup, motor manager and calibration...")
             if hasattr(self, "device_page"):
                 self.device_page.shutdown_all()
-            shutdown_step(3, "[3/8] Stopping ROS telemetry subscriber...")
-            if hasattr(self, "robot_status_page"):
-                self.robot_status_page.shutdown()
-            shutdown_step(4, "[4/8] Stopping parameter and build processes...")
+            shutdown_step(3, "[3/7] Stopping parameter and build processes...")
             if hasattr(self, "parameters_page"):
                 self.parameters_page.shutdown_all()
 
-            shutdown_step(5, "[5/8] Stopping RViz...")
+            shutdown_step(4, "[4/7] Stopping RViz...")
             rviz_ok, rviz_targets, rviz_remaining = stop_process_category("rviz")
             if rviz_ok:
                 rviz_text = (
@@ -241,7 +229,7 @@ class MainWindow(QMainWindow):
                 )
             shutdown_step(5, rviz_text)
 
-            shutdown_step(6, "[6/8] Stopping ROS 2 nodes and services...")
+            shutdown_step(5, "[5/7] Stopping ROS 2 nodes and services...")
             ros_ok, ros_targets, ros_remaining = stop_process_category("ros")
             if ros_ok:
                 ros_text = (
@@ -254,14 +242,14 @@ class MainWindow(QMainWindow):
                 )
             shutdown_step(6, ros_text)
 
-            shutdown_step(7, "[7/8] Stopping ROS 2 CLI daemon...")
+            shutdown_step(6, "[6/7] Stopping ROS 2 CLI daemon...")
             daemon_ok, daemon_text = stop_ros2_daemon()
             history.append(daemon_text)
             progress.setLabelText("\n".join(history))
             QApplication.processEvents()
             self.write_log(daemon_text)
 
-            shutdown_step(8, "[8/8] Verifying that no ROS 2 or RViz process remains...")
+            shutdown_step(7, "[7/7] Verifying that no ROS 2 or RViz process remains...")
             verified, remaining = verify_ros_rviz_stopped()
             if not (rviz_ok and ros_ok and daemon_ok and verified):
                 detail = "\n".join(remaining) if remaining else daemon_text
@@ -278,7 +266,7 @@ class MainWindow(QMainWindow):
             history.append("FINAL CHECK: PASS — no ROS 2 or RViz processes remain.")
             history.append("All ROS/RViz services are stopped. Control Station is closing.")
             progress.setLabelText("\n".join(history))
-            progress.setValue(8)
+            progress.setValue(7)
             QApplication.processEvents()
             self.write_log("FINAL CHECK: PASS — ROS 2 and RViz are stopped.")
 

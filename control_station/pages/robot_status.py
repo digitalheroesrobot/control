@@ -1760,6 +1760,10 @@ class RobotStatusPage(QWidget):
             )
             self._set_cell(self.joint_table, row, 5, safe_text)
             self._set_cell(self.joint_table, row, 6, physical_text)
+            self._set_cell(self.joint_table, row, 7, self._fmt(desired_stamp, 3))
+            self._set_cell(self.joint_table, row, 8, self._fmt(joint_stamp, 3))
+            self._set_cell(self.joint_table, row, 9, self._fmt(joint_desired_delta, 3))
+            self._set_cell(self.joint_table, row, 10, self._fmt(feedback_age, 3))
 
             actual_outside_physical = (
                 actual is not None and physical_low is not None and physical_high is not None
@@ -2108,6 +2112,13 @@ class RobotStatusPage(QWidget):
         csv_line = int(data.get("csv_line") or 0)
         row_index = csv_line - 2 if csv_line >= 2 else -1
         if 0 <= row_index < self.waypoint_table.rowCount():
+            for waypoint_row in range(self.waypoint_table.rowCount()):
+                for column in range(10, 14):
+                    self._set_cell(self.waypoint_table, waypoint_row, column, "--")
+            self._set_cell(self.waypoint_table, row_index, 10, self._fmt(desired_stamp, 3))
+            self._set_cell(self.waypoint_table, row_index, 11, self._fmt(joint_stamp, 3))
+            self._set_cell(self.waypoint_table, row_index, 12, self._fmt(joint_desired_delta, 3))
+            self._set_cell(self.waypoint_table, row_index, 13, self._fmt(feedback_age, 3))
             self.waypoint_table.selectRow(row_index)
             # Keep the active waypoint pinned to the fifth visible row on
             # every telemetry update, even if the operator scrolls manually.

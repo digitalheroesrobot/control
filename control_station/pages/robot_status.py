@@ -1597,9 +1597,9 @@ class RobotStatusPage(QWidget):
                 before_text = self._fmt(before if before is not None else None, 6)
                 after_text = self._fmt(after if after is not None else None, 6)
                 delta_text = self._fmt(delta if delta is not None else None, 6)
-                if before is not None: before_text += " mm"
-                if after is not None: after_text += " mm"
-                if delta is not None: delta_text += " mm"
+                if before is not None: before_text += " m"
+                if after is not None: after_text += " m"
+                if delta is not None: delta_text += " m"
             else:
                 before_text = self._fmt(before, 3)
                 after_text = self._fmt(after, 3)
